@@ -72,6 +72,16 @@ VALUE_FIELDS: tuple[str, ...] = (
 _REFRESH_FIELDS = ("as_of", "consult_url")
 # Filled on an unchanged row only when still empty (late provenance), never overwritten.
 _FILL_FIELDS = ("source_url", "raw_document_id", "legal_url", "published_at")
+# Notes in `extra` kept up to date on an unchanged row: the quota's dates, last allocation and next
+# period; the duty that follows one about to end.
+_NOTES = ("quota", "next_duty")
+
+# "Critical" is a customs term, not "nearly used up": customs asks for a guarantee when 90 % of a quota
+# is used, but also from the first day of a new one (Reg. (EU) 2015/2447 art. 53; 2015/2446 art. 153).
+QUOTA_STATUS = {
+    "open": ("aperto", "open"), "exhausted": ("esaurito", "exhausted"), "blocked": ("bloccato", "blocked"),
+    "critical": ("critico: la dogana chiede una garanzia", "critical: customs asks for a guarantee"),
+}
 
 
 def _canon(v):
@@ -109,9 +119,10 @@ def record_measure(session: Session, *, source_id: int, series_key: str, as_of: 
         for k in _FILL_FIELDS:
             if getattr(current, k) is None and fields.get(k) is not None:
                 setattr(current, k, fields[k])
-        quota = (fields.get("extra") or {}).get("quota")        # its dates, last allocation, next period
-        if quota and quota != (current.extra or {}).get("quota"):
-            current.extra = {**(current.extra or {}), "quota": quota}
+        extra, known = fields.get("extra") or {}, current.extra or {}
+        notes = {k: extra[k] for k in _NOTES if extra.get(k) and extra[k] != known.get(k)}
+        if notes:
+            current.extra = {**known, **notes}
         return "unchanged", current
 
     row = TariffMeasure(source_id=source_id, series_key=series_key, value_hash=vh, is_demo=is_demo, as_of=as_of,

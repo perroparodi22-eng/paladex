@@ -603,6 +603,63 @@ def test_real_xi_next_years_quotas_are_noted_and_not_an_error(db, run_with_route
     assert _one(rows, "MEX", "trq_in").extra["quota"]["next_period"] is None
 
 
+def test_real_xi_duty_about_to_end_says_what_follows(db, run_with_routes, pin_today):
+    """New Zealand's reduced duties end on 31 December 2026 and go on, at 0 %, with two other measures
+    already published. The page, the alert and the assistant say so: read alone, "until 31 December"
+    looks like the end of the reduced duty. On 1 January the new measures take their place."""
+    from paladex.api.regulations import serialize_measure
+    from paladex.services import alerts, assistant
+
+    lines = ("0409000010", "0409000090")
+    manuka, other = (f"EU|{code}|NZL|142|-|NZ" for code in lines)
+    pin_today(date(2026, 10, 20))                                       # the end is still far away: nothing is asked
+    assert run_with_routes("eu_tariff_xi", real_xi_routes())["status"] == "success"
+    db.expire_all()
+    rows = _current(db, "eu_tariff_xi")
+    assert (rows[manuka].valid_to, rows[other].valid_to) == (None, date(2026, 12, 31))
+    assert not [k for k, r in rows.items() if "next_duty" in r.extra]
+
+    pin_today(date(2026, 12, 23))                                       # by now Manuka has an end date too
+    document = fx_json("real_xi_commodity_0409000010.json")
+    for m in document["included"]:
+        if m["type"] == "measure" and m["relationships"]["geographical_area"]["data"]["id"] == "NZ":
+            m["attributes"]["effective_end_date"] = "2026-12-31T00:00:00.000Z"
+    december = {XI_LEAF + "0409000010$": as_bytes(document)}
+    january = {XI_LEAF + rf"{code}\?as_of=2027-01-01$": fx(f"real_xi_commodity_{code}_2027-01-01.json") for code in lines}
+    failing = {route: (500, b"upstream error") for route in january}
+    res = run_with_routes("eu_tariff_xi", real_xi_routes(december | failing))       # a side note: its failure is no trouble
+    assert (res["status"], res["revised"], res["warnings"]) == ("success", 1, []), res
+    res = run_with_routes("eu_tariff_xi", real_xi_routes(december | january))
+    assert (res["status"], res["warnings"]) == ("no_change", []), res               # noted on the same rows: no new duty
+    run_with_routes("eu_tariff_xi", real_xi_routes(december | failing))             # not readable today: the note stays
+    db.expire_all()
+    rows = _current(db, "eu_tariff_xi")
+    assert (rows[other].duty_text, rows[other].revision) == ("4.30 %", 1)
+    assert rows[other].extra["next_duty"] == {
+        "valid_from": "2027-01-01", "valid_to": None, "duty_text": "0.00 %",
+        "source_url": "https://www.trade-tariff.service.gov.uk/xi/api/v2/commodities/0409000090?as_of=2027-01-01"}
+    assert sorted(k for k, r in rows.items() if "next_duty" in r.extra) == [manuka, other]
+    assert serialize_measure(rows[other], None)["next_duty"]["valid_from"] == "2027-01-01"
+
+    alert, = alerts.eval_regulation(db, {"jurisdictions": ["EU"], "countries": ["NZL"], "include_tariffs": True}, None,
+                                    date(2026, 12, 23)).drafts
+    assert "senza scadenza a 1 maggio 2024 – 31 dicembre 2026" in alert.body_it
+    assert "Dal 1 gennaio 2027: dazio 0.00 %." in alert.body_it and "From 1 January 2027: duty 0.00 %." in alert.body_en
+    reply = json.dumps(assistant.answer(db, "Quali dazi UE ci sono sul miele della Nuova Zelanda?", save=False),
+                       ensure_ascii=False, default=str)
+    assert "4,3%, dal 1 gen 2027 0%" in reply, reply[:3000]
+
+    pin_today(date(2027, 1, 2))
+    run_with_routes("eu_tariff_xi", real_xi_routes(
+        {XI_LEAF + f"{code}$": fx(f"real_xi_commodity_{code}_2027-01-01.json") for code in lines}))
+    db.expire_all()
+    rows = _current(db, "eu_tariff_xi")
+    assert (rows[manuka].revision, rows[other].revision) == (3, 2)
+    for row in (rows[manuka], rows[other]):
+        assert (row.duty_text, row.valid_from, row.valid_to) == ("0.00 %", date(2027, 1, 1), None)
+        assert "next_duty" not in row.extra
+
+
 def test_real_xi_line_failure_stores_nothing(db, run_with_routes, pin_today):
     res = run_with_routes("eu_tariff_xi", real_xi_routes({XI_LEAF + "0409000010$": (500, b"upstream error")}))
     assert res["status"] == "failed" and "0409000010" in res["error"]

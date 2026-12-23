@@ -66,7 +66,7 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
    then in a worktree (`git worktree add` once, then `git fetch <repo> $SHA && git reset --hard $SHA &&
    git clean -qfd -e frontend/node_modules`; symlink `frontend/node_modules` from the main checkout).
 2. Backend: `cd backend && PALADEX_ENV_FILE=/nonexistent .venv/bin/python -m pytest -x -q -o addopts=""`
-   (2,174 tests on 23 Dec; two minutes with `-n 3` of pytest-xdist). Without `-o addopts=""` the
+   (2,175 tests on 23 Dec; two minutes with `-n 3` of pytest-xdist). Without `-o addopts=""` the
    "N passed" line is hidden by the repo's `-q` default. Tests set `PALADEX_CORRECTIONS_SYNC=false` themselves.
 3. Frontend: `npx tsc --noEmit -p .`, `node tests/run.mjs` (208 tests), `npx vite build`.
 4. The built `frontend/dist` IS committed (the owner's PC has no Node): copy the build from the clean
@@ -387,7 +387,12 @@ Repaired sources:
   never carries a link by internal number (`services/starter.py`).
 - **EU laws**: the search used the slow way and ran out of time; it now uses the full-text index.
 - **EU quotas**: next year's quota is read weeks ahead (`extra.quota.next_period`) and shown on the duty
-  card and in the offer calculator; a quota whose period is over says so (`ended`).
+  card and in the offer calculator; a quota whose period is over says so (`ended`). "Critical" is a customs
+  term (a guarantee is asked), not "nearly used up": a new quota has it from its first day (Mercosur, 2027).
+- **EU duties about to end** (`ENDS_SOON_DAYS`): what follows is read weeks ahead (`extra.next_duty`) and
+  shown next to the duty, in the alert and in the assistant's answer. New Zealand: 4.30 % (Mānuka 0 %)
+  until 31 December, then 0 % on every honey. The first read of 2 January 2027 was rehearsed with the
+  service's own answers for that day (`?as_of=2027-01-02`): right duties and quotas, no warning.
 - **Kosovo** is a country of the list (XKX, 412): its trade was skipped before. UN Comtrade names it in no
   honey row (157 answers read on 23 Dec 2026); Eurostat, TAXUD and the US Census do.
 - **Eurostat's honey price table is closed** (its note of 11 May 2026): 2024 is its last year. The Europe

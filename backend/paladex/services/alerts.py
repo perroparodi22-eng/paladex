@@ -81,6 +81,7 @@ from ..models import (
 from ..pages_first import step_by_step
 from ..reference.documents import doc_type_name, issuer_name
 from ..reference.varieties import honey_label, variety_label
+from .tariffs import QUOTA_STATUS
 
 log = logging.getLogger(__name__)
 
@@ -290,8 +291,6 @@ MEASURE_LABELS = {
     "antidumping": ("dazio antidumping", "anti-dumping duty"), "surcharge": ("dazio aggiuntivo", "additional duty"),
     "other": ("altra misura", "other measure"),
 }
-QUOTA_STATUS = {"open": ("aperto", "open"), "critical": ("critico", "critical"), "exhausted": ("esaurito", "exhausted"),
-                "blocked": ("bloccato", "blocked")}
 FLOW_LABELS = {"import": ("importazioni", "imports"), "export": ("esportazioni", "exports")}
 
 
@@ -1058,6 +1057,10 @@ def eval_regulation(session: Session, p: dict, watch: Watch | None, today: date)
                     if m.quota_status:
                         txt += (f" Stato del contingente: {_li(QUOTA_STATUS.get(m.quota_status), lg, m.quota_status)}."
                                 if it else f" Quota status: {_li(QUOTA_STATUS.get(m.quota_status), lg, m.quota_status)}.")
+                follows = (m.extra or {}).get("next_duty")      # the end of a measure is not the end of the reduced duty
+                if follows:
+                    txt += (f" Dal {date_text(follows['valid_from'], lg)}: dazio {follows['duty_text']}." if it
+                            else f" From {date_text(follows['valid_from'], lg)}: duty {follows['duty_text']}.")
                 if m.legal_reference:
                     txt += (f" Base legale: {m.legal_reference}." if it else f" Legal basis: {m.legal_reference}.")
                 txt += (f" Fonte: {_source_name(src)}, verificato il {date_text(m.as_of, lg)}." if it

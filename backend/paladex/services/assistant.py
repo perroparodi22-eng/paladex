@@ -82,6 +82,7 @@ from . import llm
 from .ai_enrich import _NUM, _readings
 from .corrections import briefs_by_id, row_correction
 from .news import fold, tag_countries
+from .tariffs import QUOTA_STATUS
 
 log = logging.getLogger(__name__)
 
@@ -199,8 +200,6 @@ MEASURE_LABELS = {
     "surcharge": {"it": "dazio aggiuntivo", "en": "additional duty"},
     "other": {"it": "misura aggiuntiva", "en": "additional measure"},
 }
-QUOTA_STATUS = {"exhausted": ("esaurito", "exhausted"), "open": ("aperto", "open"), "critical": ("critico", "critical"),
-                "blocked": ("bloccato", "blocked")}
 LANDED_MISSING = {
     "freight_missing": ("trasporto", "freight"), "insurance_missing": ("assicurazione", "insurance"),
     "origin_costs_missing": ("costi all'origine", "origin costs"), "incoterm_missing": ("Incoterm", "Incoterm"),
@@ -310,12 +309,13 @@ def _terms_hint(terms: str | None, limit: int = 60) -> str | None:
     return first or None
 
 
-def _pct_duty(m: TariffMeasure, lang: str) -> str:
+def _duty(text: str | None, lang: str) -> str:
     """The duty as published, in the reader's number format when it is a plain percentage."""
-    txt = (m.duty_text or "").strip()
-    if m.ad_valorem_pct is not None and re.fullmatch(r"\d+(?:[.,]\d+)?\s*%", txt):
-        digits = 0 if float(m.ad_valorem_pct).is_integer() else 1
-        return f"{_num(m.ad_valorem_pct, lang, digits)}%"
+    txt = (text or "").strip()
+    plain = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%", txt)
+    if plain:
+        pct = float(plain[1])
+        return f"{_num(pct, lang, 0 if pct.is_integer() else 1)}%"
     return txt or "—"
 
 
@@ -1622,10 +1622,14 @@ class Retriever:
         if m.quota_order_number:
             inside = {"trq_in": ("dazio nel contingente", "in-quota duty"),
                       "trq_out": ("dazio fuori contingente", "out-of-quota duty")}.get(m.measure_type, (what, what))
-            text = self.t(f"{who} — contingente tariffario {m.quota_order_number} ({scope}): {inside[0]} {_pct_duty(m, lang)}",
-                          f"{who} — tariff quota {m.quota_order_number} ({scope}): {inside[1]} {_pct_duty(m, lang)}")
+            text = self.t(f"{who} — contingente tariffario {m.quota_order_number} ({scope}): {inside[0]} {_duty(m.duty_text, lang)}",
+                          f"{who} — tariff quota {m.quota_order_number} ({scope}): {inside[1]} {_duty(m.duty_text, lang)}")
         else:
-            text = f"{who} — {what} ({scope}): {_pct_duty(m, lang)}"
+            text = f"{who} — {what} ({scope}): {_duty(m.duty_text, lang)}"
+            follows = (m.extra or {}).get("next_duty")
+            if follows:
+                text += self.t(f", dal {_date(follows['valid_from'], lang)} {_duty(follows['duty_text'], lang)}",
+                               f", from {_date(follows['valid_from'], lang)} {_duty(follows['duty_text'], lang)}")
         if m.hs_code and m.hs_code.endswith("0010"):
             text += self.t(" (solo miele di Mānuka)", " (Mānuka honey only)")
         if m.quota_order_number:

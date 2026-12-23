@@ -2,7 +2,7 @@
 // per 300 kg drum, per 20 t container and for the quoted quantity, in EUR and USD.
 import clsx from 'clsx'
 import { AlertTriangle, Info } from 'lucide-react'
-import { NextQuota } from '@/components/regulations/DutyLayer'
+import { NextDuty, NextQuota } from '@/components/regulations/DutyLayer'
 import { Badge, Note } from '@/components/ui'
 import { useI18n } from '@/i18n'
 import { fmtNumber } from '@/lib/format'
@@ -38,6 +38,7 @@ function ScenarioCard({ s, landed, best }: { s: Scenario; landed: Landed; best: 
         {labels.scenario(s, landed.jurisdiction)}
         <span className="num ml-1 text-charcoal">{s.kind === 'domestic' || s.kind === 'included' || s.kind === 'unknown' ? '' : labels.rate(s.rate)}</span>
       </div>
+      {s.measure && <NextDuty row={s.measure} className="mt-1 text-[0.85rem] text-charcoal-soft" />}
       {!s.available ? (
         <div className="mt-3 text-[0.9rem] text-muted">
           <p>{t('quotes.summary.unavailable')}</p>

@@ -48,6 +48,7 @@ export function QuotaBar({ quota, staleAsOf }: { quota: Quota; staleAsOf?: strin
         <span>{t('regulations.quota.order', { n: quota.order_number })}</span>
         {quota.shared_by_group && <span>· {t('regulations.quota.shared')}</span>}
       </div>
+      {status === 'critical' && <div className="text-[0.78rem] text-charcoal-soft">{t('regulations.quota.criticalNote')}</div>}
       {(quota.period_start || quota.last_allocation_date) && (
         <div className="text-[0.78rem] text-muted">
           {quota.period_start && quota.period_end
@@ -72,6 +73,18 @@ export function NextQuota({ quota, className }: { quota: Quota; className?: stri
         from: fmtDate(next.valid_from, lang), to: fmtDate(next.valid_to, lang), volume: fmtKg(next.volume_kg, lang),
       })}
       {next.duty_text && t('regulations.quota.nextDuty', { duty: fmtDutyText(next.duty_text, lang) })}
+    </div>
+  )
+}
+
+/** The duty that follows one about to end: the end of a measure is not the end of the reduced duty. */
+export function NextDuty({ row, className }: { row: DutyRow; className?: string }) {
+  const { t, lang } = useI18n()
+  const next = row.next_duty
+  if (!next) return null
+  return (
+    <div className={className}>
+      {t('regulations.duties.next', { from: fmtDate(next.valid_from, lang), duty: fmtDutyText(next.duty_text, lang) })}
     </div>
   )
 }
@@ -140,6 +153,7 @@ export function DutyLayer({ row, general }: { row: DutyRow; general?: string }) 
         {row.valid_from && <span>{t('regulations.duties.validFrom', { date: fmtDate(row.valid_from, lang) })}</span>}
         {row.valid_to && <span>{t('regulations.duties.validTo', { date: fmtDate(row.valid_to, lang) })}</span>}
       </div>
+      <NextDuty row={row} className="mt-0.5 text-[0.78rem] text-charcoal-soft" />
     </div>
   )
 }

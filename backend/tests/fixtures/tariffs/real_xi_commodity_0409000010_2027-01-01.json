@@ -1,0 +1,1395 @@
+{
+ "data": {
+  "id": "109080",
+  "type": "commodity",
+  "attributes": {
+   "producline_suffix": "80",
+   "description": "Mānuka honey",
+   "number_indents": 1,
+   "goods_nomenclature_item_id": "0409000010",
+   "bti_url": "https://www.gov.uk/guidance/check-what-youll-need-to-get-a-legally-binding-decision-on-a-commodity-code",
+   "formatted_description": "Mānuka honey",
+   "description_plain": "Mānuka honey",
+   "consigned": false,
+   "consigned_from": null,
+   "basic_duty_rate": "<span>17.30</span> %",
+   "meursing_code": false,
+   "validity_start_date": "2024-05-01T00:00:00.000Z",
+   "validity_end_date": null,
+   "has_chemicals": false,
+   "declarable": true
+  },
+  "relationships": {
+   "footnotes": {
+    "data": [
+     {
+      "id": "TN991",
+      "type": "footnote"
+     },
+     {
+      "id": "TN701",
+      "type": "footnote"
+     }
+    ]
+   },
+   "section": {
+    "data": {
+     "id": "1",
+     "type": "section"
+    }
+   },
+   "chapter": {
+    "data": {
+     "id": "29417",
+     "type": "chapter"
+    }
+   },
+   "heading": {
+    "data": {
+     "id": "30011",
+     "type": "heading"
+    }
+   },
+   "ancestors": {
+    "data": []
+   },
+   "import_measures": {
+    "data": [
+     {
+      "id": "2771786",
+      "type": "measure"
+     },
+     {
+      "id": "4322857",
+      "type": "measure"
+     }
+    ]
+   }
+  },
+  "meta": {
+   "duty_calculator": {
+    "applicable_additional_codes": {},
+    "applicable_measure_units": {},
+    "applicable_vat_options": {},
+    "entry_price_system": false,
+    "meursing_code": false,
+    "source": "xi",
+    "trade_defence": true,
+    "zero_mfn_duty": false
+   }
+  }
+ },
+ "included": [
+  {
+   "id": "2771786",
+   "type": "measure",
+   "attributes": {
+    "origin": "eu",
+    "import": true,
+    "export": false,
+    "id": 2771786,
+    "effective_start_date": "2005-01-01T00:00:00.000Z",
+    "effective_end_date": null,
+    "excise": false,
+    "vat": false,
+    "reduction_indicator": null,
+    "meursing": false,
+    "resolved_duty_expression": "",
+    "universal_waiver_applies": false
+   },
+   "relationships": {
+    "duty_expression": {
+     "data": {
+      "id": "2771786-duty_expression",
+      "type": "duty_expression"
+     }
+    },
+    "measure_type": {
+     "data": {
+      "id": "103",
+      "type": "measure_type"
+     }
+    },
+    "legal_acts": {
+     "data": [
+      {
+       "id": "R9922040",
+       "type": "legal_act"
+      },
+      {
+       "id": "R8726580",
+       "type": "legal_act"
+      }
+     ]
+    },
+    "measure_conditions": {
+     "data": []
+    },
+    "geographical_area": {
+     "data": {
+      "id": "1011",
+      "type": "geographical_area"
+     }
+    },
+    "footnotes": {
+     "data": []
+    },
+    "order_number": {
+     "data": null
+    },
+    "national_measurement_units": {
+     "data": []
+    },
+    "excluded_countries": {
+     "data": []
+    }
+   },
+   "meta": {
+    "duty_calculator": {
+     "source": "xi",
+     "scheme_code": null
+    }
+   }
+  },
+  {
+   "id": "4322857",
+   "type": "measure",
+   "attributes": {
+    "origin": "eu",
+    "import": true,
+    "export": false,
+    "id": 4322857,
+    "effective_start_date": "2027-01-01T00:00:00.000Z",
+    "effective_end_date": null,
+    "excise": false,
+    "vat": false,
+    "reduction_indicator": null,
+    "meursing": false,
+    "resolved_duty_expression": "",
+    "universal_waiver_applies": false
+   },
+   "relationships": {
+    "duty_expression": {
+     "data": {
+      "id": "4322857-duty_expression",
+      "type": "duty_expression"
+     }
+    },
+    "measure_type": {
+     "data": {
+      "id": "142",
+      "type": "measure_type"
+     }
+    },
+    "legal_acts": {
+     "data": [
+      {
+       "id": "D2402440",
+       "type": "legal_act"
+      }
+     ]
+    },
+    "measure_conditions": {
+     "data": [
+      {
+       "id": "2796616",
+       "type": "measure_condition"
+      },
+      {
+       "id": "2796617",
+       "type": "measure_condition"
+      },
+      {
+       "id": "2796618",
+       "type": "measure_condition"
+      },
+      {
+       "id": "2796620",
+       "type": "measure_condition"
+      },
+      {
+       "id": "2796619",
+       "type": "measure_condition"
+      }
+     ]
+    },
+    "geographical_area": {
+     "data": {
+      "id": "NZ",
+      "type": "geographical_area"
+     }
+    },
+    "footnotes": {
+     "data": [
+      {
+       "id": "CD01101",
+       "type": "footnote"
+      }
+     ]
+    },
+    "order_number": {
+     "data": null
+    },
+    "national_measurement_units": {
+     "data": []
+    },
+    "excluded_countries": {
+     "data": []
+    }
+   },
+   "meta": {
+    "duty_calculator": {
+     "source": "xi",
+     "scheme_code": null
+    }
+   }
+  },
+  {
+   "id": "2771786-duty_expression",
+   "type": "duty_expression",
+   "attributes": {
+    "base": "17.30 %",
+    "formatted_base": "<span>17.30</span> %",
+    "verbose_duty": "17.30%"
+   }
+  },
+  {
+   "id": "103",
+   "type": "measure_type",
+   "attributes": {
+    "description": "Third country duty",
+    "measure_type_series_id": "C",
+    "measure_component_applicable_code": 1,
+    "order_number_capture_code": 2,
+    "trade_movement_code": 0,
+    "validity_end_date": null,
+    "validity_start_date": "1972-01-01T00:00:00.000Z",
+    "semantic_roles": [
+     "mfn_no_authorized_use",
+     "provides_unit_context"
+    ],
+    "id": "103",
+    "measure_type_series_description": "Applicable duty"
+   }
+  },
+  {
+   "id": "R9922040",
+   "type": "legal_act",
+   "attributes": {
+    "validity_start_date": "2000-01-01T00:00:00.000Z",
+    "validity_end_date": null,
+    "officialjournal_number": "L 278",
+    "officialjournal_page": 1,
+    "published_date": "1999-10-28",
+    "regulation_code": "R2204/99",
+    "regulation_url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX%3A31999R2204",
+    "description": "NC 2000 - mes. 103",
+    "role": 4
+   }
+  },
+  {
+   "id": "R8726580",
+   "type": "legal_act",
+   "attributes": {
+    "validity_start_date": "1988-01-01T00:00:00.000Z",
+    "validity_end_date": null,
+    "officialjournal_number": "L 256",
+    "officialjournal_page": 1,
+    "published_date": "1987-09-07",
+    "regulation_code": "R2658/87",
+    "regulation_url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX%3A31987R2658",
+    "description": "NC - 1988",
+    "role": 1
+   }
+  },
+  {
+   "id": "1011",
+   "type": "geographical_area",
+   "attributes": {
+    "id": "1011",
+    "description": "ERGA OMNES",
+    "geographical_area_id": "1011"
+   },
+   "relationships": {
+    "children_geographical_areas": {
+     "data": [
+      {
+       "id": "AD",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AE",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AF",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AI",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AL",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AQ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AR",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AU",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AW",
+       "type": "geographical_area"
+      },
+      {
+       "id": "AZ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BB",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BD",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BF",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BH",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BI",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BJ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BL",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BQ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BR",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BT",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BV",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BW",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BY",
+       "type": "geographical_area"
+      },
+      {
+       "id": "BZ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CC",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CD",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CF",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CH",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CI",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CK",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CL",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CR",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CU",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CV",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CW",
+       "type": "geographical_area"
+      },
+      {
+       "id": "CX",
+       "type": "geographical_area"
+      },
+      {
+       "id": "DJ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "DM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "DO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "DZ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "EC",
+       "type": "geographical_area"
+      },
+      {
+       "id": "EG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "EH",
+       "type": "geographical_area"
+      },
+      {
+       "id": "ER",
+       "type": "geographical_area"
+      },
+      {
+       "id": "ET",
+       "type": "geographical_area"
+      },
+      {
+       "id": "EU",
+       "type": "geographical_area"
+      },
+      {
+       "id": "FJ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "FK",
+       "type": "geographical_area"
+      },
+      {
+       "id": "FM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "FO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GB",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GD",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GE",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GH",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GI",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GL",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GQ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GT",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GU",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GW",
+       "type": "geographical_area"
+      },
+      {
+       "id": "GY",
+       "type": "geographical_area"
+      },
+      {
+       "id": "HK",
+       "type": "geographical_area"
+      },
+      {
+       "id": "HM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "HN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "HT",
+       "type": "geographical_area"
+      },
+      {
+       "id": "ID",
+       "type": "geographical_area"
+      },
+      {
+       "id": "IL",
+       "type": "geographical_area"
+      },
+      {
+       "id": "IN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "IO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "IQ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "IR",
+       "type": "geographical_area"
+      },
+      {
+       "id": "IS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "JM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "JO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "JP",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KE",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KH",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KI",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KP",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KR",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KW",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KY",
+       "type": "geographical_area"
+      },
+      {
+       "id": "KZ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "LA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "LB",
+       "type": "geographical_area"
+      },
+      {
+       "id": "LC",
+       "type": "geographical_area"
+      },
+      {
+       "id": "LI",
+       "type": "geographical_area"
+      },
+      {
+       "id": "LK",
+       "type": "geographical_area"
+      },
+      {
+       "id": "LR",
+       "type": "geographical_area"
+      },
+      {
+       "id": "LS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "LY",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MD",
+       "type": "geographical_area"
+      },
+      {
+       "id": "ME",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MH",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MK",
+       "type": "geographical_area"
+      },
+      {
+       "id": "ML",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MP",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MR",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MU",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MV",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MW",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MX",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MY",
+       "type": "geographical_area"
+      },
+      {
+       "id": "MZ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NC",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NE",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NF",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NI",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NP",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NR",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NU",
+       "type": "geographical_area"
+      },
+      {
+       "id": "NZ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "OM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PE",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PF",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PH",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PK",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PW",
+       "type": "geographical_area"
+      },
+      {
+       "id": "PY",
+       "type": "geographical_area"
+      },
+      {
+       "id": "QA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "QP",
+       "type": "geographical_area"
+      },
+      {
+       "id": "QQ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "QS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "QU",
+       "type": "geographical_area"
+      },
+      {
+       "id": "QW",
+       "type": "geographical_area"
+      },
+      {
+       "id": "RU",
+       "type": "geographical_area"
+      },
+      {
+       "id": "RW",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SB",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SC",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SD",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SH",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SL",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SR",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "ST",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SV",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SX",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SY",
+       "type": "geographical_area"
+      },
+      {
+       "id": "SZ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TC",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TD",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TF",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TH",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TJ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TK",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TL",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TO",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TR",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TT",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TV",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TW",
+       "type": "geographical_area"
+      },
+      {
+       "id": "TZ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "UA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "UG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "UM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "US",
+       "type": "geographical_area"
+      },
+      {
+       "id": "UY",
+       "type": "geographical_area"
+      },
+      {
+       "id": "UZ",
+       "type": "geographical_area"
+      },
+      {
+       "id": "VA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "VC",
+       "type": "geographical_area"
+      },
+      {
+       "id": "VE",
+       "type": "geographical_area"
+      },
+      {
+       "id": "VG",
+       "type": "geographical_area"
+      },
+      {
+       "id": "VI",
+       "type": "geographical_area"
+      },
+      {
+       "id": "VN",
+       "type": "geographical_area"
+      },
+      {
+       "id": "VU",
+       "type": "geographical_area"
+      },
+      {
+       "id": "WF",
+       "type": "geographical_area"
+      },
+      {
+       "id": "WS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "XC",
+       "type": "geographical_area"
+      },
+      {
+       "id": "XK",
+       "type": "geographical_area"
+      },
+      {
+       "id": "XL",
+       "type": "geographical_area"
+      },
+      {
+       "id": "XS",
+       "type": "geographical_area"
+      },
+      {
+       "id": "YE",
+       "type": "geographical_area"
+      },
+      {
+       "id": "ZA",
+       "type": "geographical_area"
+      },
+      {
+       "id": "ZM",
+       "type": "geographical_area"
+      },
+      {
+       "id": "ZW",
+       "type": "geographical_area"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "4322857-duty_expression",
+   "type": "duty_expression",
+   "attributes": {
+    "base": "0.00 %",
+    "formatted_base": "<span>0.00</span> %",
+    "verbose_duty": "0.00%"
+   }
+  },
+  {
+   "id": "142",
+   "type": "measure_type",
+   "attributes": {
+    "description": "Tariff preference",
+    "measure_type_series_id": "C",
+    "measure_component_applicable_code": 1,
+    "order_number_capture_code": 2,
+    "trade_movement_code": 0,
+    "validity_end_date": null,
+    "validity_start_date": "1972-01-01T00:00:00.000Z",
+    "semantic_roles": [
+     "provides_unit_context",
+     "cds_proofs_of_origin"
+    ],
+    "id": "142",
+    "measure_type_series_description": "Applicable duty"
+   }
+  },
+  {
+   "id": "D2402440",
+   "type": "legal_act",
+   "attributes": {
+    "validity_start_date": "2024-02-27T00:00:00.000Z",
+    "validity_end_date": null,
+    "officialjournal_number": "L 248",
+    "officialjournal_page": 66,
+    "published_date": "2024-03-25",
+    "regulation_code": "D0244/24",
+    "regulation_url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX%3A32024D0244",
+    "description": "Council Decision (EU) 2024/244 FTA EU and New Zealand",
+    "role": 1
+   }
+  },
+  {
+   "id": "2796616",
+   "type": "measure_condition",
+   "attributes": {
+    "action": "Apply the mentioned duty",
+    "action_code": "27",
+    "certificate_description": "Statement on origin (Article 3.16(2)(a) and 3.18(4)(a) for the Free Trade Agreement between the European Union and New Zealand)",
+    "condition": "C: Presentation of a certificate/licence/document",
+    "condition_code": "C",
+    "condition_duty_amount": null,
+    "condition_measurement_unit_code": null,
+    "condition_measurement_unit_qualifier_code": null,
+    "condition_monetary_unit_code": null,
+    "document_code": "U120",
+    "duty_expression": "",
+    "guidance_cds": "Enter the reference number of the document containing the statement on origin. Where a sequentially numbered range of documents cover the goods enter the lowest to the highest reference numbers of the documents concerned i.e., document code + 0054037-0054047: status code. Where documents are not sequentially numbered enter the reference number of each document concerned.\n\n\n- Use one of the following [document status codes](https://www.gov.uk/government/publications/uk-trade-tariff-document-status-codes-for-harmonised-declarations/uk-trade-tariff-document-status-codes-for-harmonised-declarations): <abbr title='Document attached - exhausted by (or only applies to) this entry (document returned to the trader)'>AE</abbr>, <abbr title='Document attached - exhausted by (or only applies to) this entry (document returned to the relevant Department)'>AF</abbr>, <abbr title='Document attached - exhausted by (or only applies to) this entry (document retained)'>AG</abbr>, <abbr title='Document attached - part use (applies to this and other entries) (document returned to the trader)'>AP</abbr>, <abbr title='Document attached - surrendered (document returned to the trader)'>AS</abbr>, <abbr title='Document attached - surrendered (document returned to the relevant department)'>AT</abbr>, <abbr title='Document with the goods - exhausted by (or only applies to) this entry'>GE</abbr>, <abbr title='Document with the goods - part use (applies to this and other entries)'>GP</abbr>, <abbr title='Facsimile with the goods - part use (applies to this and other entries)'>HP</abbr>, <abbr title='Document held by authorised trader - exhausted by (or only applies to) this entry'>JE</abbr>, <abbr title='Evidence required is available from trader - part use (applies to this and other entries)'>JP</abbr>, <abbr title='Lodged previously - exhausted by (or only applies to) this entry'>LE</abbr>, <abbr title='Lodged previously - part use (applies to this and other entries)'>LP</abbr>, <abbr title='Paper (held by trader) unavailable - already attributed on simplified declaration'>UA</abbr>, <abbr title='Paper (held by trader) unavailable - exhausted by (or only applies to) this entry'>UE</abbr>, <abbr title='Evidence required is unavailable - part use (applies to this and other entries)'>UP</abbr>, <abbr title='Paper (held by trader) unavailable - surrendered'>US</abbr>",
+    "measure_condition_class": "document",
+    "monetary_unit_abbreviation": null,
+    "requirement": "Proofs of origin: Statement on origin (Article 3.16(2)(a) and 3.18(4)(a) for the Free Trade Agreement between the European Union and New Zealand)",
+    "requirement_operator": null,
+    "threshold_unit_type": null
+   },
+   "relationships": {
+    "measure_condition_components": {
+     "data": []
+    }
+   }
+  },
+  {
+   "id": "2796617",
+   "type": "measure_condition",
+   "attributes": {
+    "action": "Apply the mentioned duty",
+    "action_code": "27",
+    "certificate_description": "Statement on origin for multiple shipments of identical products (Article 3.16(2)(a) and Article 3.18(4)(b) of the Free Trade Agreement between the European Union and New Zealand)",
+    "condition": "C: Presentation of a certificate/licence/document",
+    "condition_code": "C",
+    "condition_duty_amount": null,
+    "condition_measurement_unit_code": null,
+    "condition_measurement_unit_qualifier_code": null,
+    "condition_monetary_unit_code": null,
+    "document_code": "U121",
+    "duty_expression": "",
+    "guidance_cds": "Enter the reference number of the document containing the statement on origin. Where a sequentially numbered range of documents cover the goods enter the lowest to the highest reference numbers of the documents concerned i.e., document code + 0054037-0054047: status code. Where documents are not sequentially numbered enter the reference number of each document concerned.\n\n\n- Use one of the following [document status codes](https://www.gov.uk/government/publications/uk-trade-tariff-document-status-codes-for-harmonised-declarations/uk-trade-tariff-document-status-codes-for-harmonised-declarations): <abbr title='Document attached - exhausted by (or only applies to) this entry (document returned to the trader)'>AE</abbr>, <abbr title='Document attached - exhausted by (or only applies to) this entry (document returned to the relevant Department)'>AF</abbr>, <abbr title='Document attached - exhausted by (or only applies to) this entry (document retained)'>AG</abbr>, <abbr title='Document attached - part use (applies to this and other entries) (document returned to the trader)'>AP</abbr>, <abbr title='Document attached - surrendered (document returned to the trader)'>AS</abbr>, <abbr title='Document attached - surrendered (document returned to the relevant department)'>AT</abbr>, <abbr title='Document with the goods - exhausted by (or only applies to) this entry'>GE</abbr>, <abbr title='Document with the goods - part use (applies to this and other entries)'>GP</abbr>, <abbr title='Facsimile with the goods - part use (applies to this and other entries)'>HP</abbr>, <abbr title='Document held by authorised trader - exhausted by (or only applies to) this entry'>JE</abbr>, <abbr title='Evidence required is available from trader - part use (applies to this and other entries)'>JP</abbr>, <abbr title='Lodged previously - exhausted by (or only applies to) this entry'>LE</abbr>, <abbr title='Lodged previously - part use (applies to this and other entries)'>LP</abbr>, <abbr title='Paper (held by trader) unavailable - already attributed on simplified declaration'>UA</abbr>, <abbr title='Paper (held by trader) unavailable - exhausted by (or only applies to) this entry'>UE</abbr>, <abbr title='Evidence required is unavailable - part use (applies to this and other entries)'>UP</abbr>, <abbr title='Paper (held by trader) unavailable - surrendered'>US</abbr>",
+    "measure_condition_class": "document",
+    "monetary_unit_abbreviation": null,
+    "requirement": "Proofs of origin: Statement on origin for multiple shipments of identical products (Article 3.16(2)(a) and Article 3.18(4)(b) of the Free Trade Agreement between the European Union and New Zealand)",
+    "requirement_operator": null,
+    "threshold_unit_type": null
+   },
+   "relationships": {
+    "measure_condition_components": {
+     "data": []
+    }
+   }
+  },
+  {
+   "id": "2796618",
+   "type": "measure_condition",
+   "attributes": {
+    "action": "Apply the mentioned duty",
+    "action_code": "27",
+    "certificate_description": "Importer’s knowledge (Article 3.16(2)(b) of the Free Trade Agreement between the European Union and New Zealand)",
+    "condition": "C: Presentation of a certificate/licence/document",
+    "condition_code": "C",
+    "condition_duty_amount": null,
+    "condition_measurement_unit_code": null,
+    "condition_measurement_unit_qualifier_code": null,
+    "condition_monetary_unit_code": null,
+    "document_code": "U122",
+    "duty_expression": "",
+    "guidance_cds": "Enter the reference number of the document containing the statement of importer's knowledge. Where a sequentially numbered range of documents cover the goods enter the lowest to the highest reference numbers of the documents concerned i.e., document code + 0054037-0054047: status code. Where documents are not sequentially numbered enter the reference number of each document concerned.\n\n\n- Use one of the following [document status codes](https://www.gov.uk/government/publications/uk-trade-tariff-document-status-codes-for-harmonised-declarations/uk-trade-tariff-document-status-codes-for-harmonised-declarations): <abbr title='Document attached - exhausted by (or only applies to) this entry (document returned to the trader)'>AE</abbr>, <abbr title='Document attached - exhausted by (or only applies to) this entry (document returned to the relevant Department)'>AF</abbr>, <abbr title='Document attached - exhausted by (or only applies to) this entry (document retained)'>AG</abbr>, <abbr title='Document attached - part use (applies to this and other entries) (document returned to the trader)'>AP</abbr>, <abbr title='Document attached - surrendered (document returned to the trader)'>AS</abbr>, <abbr title='Document attached - surrendered (document returned to the relevant department)'>AT</abbr>, <abbr title='Document with the goods - exhausted by (or only applies to) this entry'>GE</abbr>, <abbr title='Document with the goods - part use (applies to this and other entries)'>GP</abbr>, <abbr title='Facsimile with the goods - part use (applies to this and other entries)'>HP</abbr>, <abbr title='Document held by authorised trader - exhausted by (or only applies to) this entry'>JE</abbr>, <abbr title='Evidence required is available from trader - part use (applies to this and other entries)'>JP</abbr>, <abbr title='Lodged previously - exhausted by (or only applies to) this entry'>LE</abbr>, <abbr title='Lodged previously - part use (applies to this and other entries)'>LP</abbr>, <abbr title='Paper (held by trader) unavailable - already attributed on simplified declaration'>UA</abbr>, <abbr title='Paper (held by trader) unavailable - exhausted by (or only applies to) this entry'>UE</abbr>, <abbr title='Evidence required is unavailable - part use (applies to this and other entries)'>UP</abbr>, <abbr title='Paper (held by trader) unavailable - surrendered'>US</abbr>",
+    "measure_condition_class": "document",
+    "monetary_unit_abbreviation": null,
+    "requirement": "Proofs of origin: Importer’s knowledge (Article 3.16(2)(b) of the Free Trade Agreement between the European Union and New Zealand)",
+    "requirement_operator": null,
+    "threshold_unit_type": null
+   },
+   "relationships": {
+    "measure_condition_components": {
+     "data": []
+    }
+   }
+  },
+  {
+   "id": "2796620",
+   "type": "measure_condition",
+   "attributes": {
+    "action": "Apply the mentioned duty",
+    "action_code": "27",
+    "certificate_description": "Waiver of the proof of preferential origin, in the framework of EU preferential trade arrangements, for small packages and travellers’ personal luggage",
+    "condition": "C: Presentation of a certificate/licence/document",
+    "condition_code": "C",
+    "condition_duty_amount": null,
+    "condition_measurement_unit_code": null,
+    "condition_measurement_unit_qualifier_code": null,
+    "condition_monetary_unit_code": null,
+    "document_code": "Y119",
+    "duty_expression": "",
+    "guidance_cds": null,
+    "measure_condition_class": "exemption",
+    "monetary_unit_abbreviation": null,
+    "requirement": "Particular provisions: Waiver of the proof of preferential origin, in the framework of EU preferential trade arrangements, for small packages and travellers’ personal luggage",
+    "requirement_operator": null,
+    "threshold_unit_type": null
+   },
+   "relationships": {
+    "measure_condition_components": {
+     "data": []
+    }
+   }
+  },
+  {
+   "id": "2796619",
+   "type": "measure_condition",
+   "attributes": {
+    "action": "Measure not applicable",
+    "action_code": "07",
+    "certificate_description": null,
+    "condition": "C: Presentation of a certificate/licence/document",
+    "condition_code": "C",
+    "condition_duty_amount": null,
+    "condition_measurement_unit_code": null,
+    "condition_measurement_unit_qualifier_code": null,
+    "condition_monetary_unit_code": null,
+    "document_code": "",
+    "duty_expression": "",
+    "guidance_cds": null,
+    "measure_condition_class": "unknown",
+    "monetary_unit_abbreviation": null,
+    "requirement": null,
+    "requirement_operator": null,
+    "threshold_unit_type": null
+   },
+   "relationships": {
+    "measure_condition_components": {
+     "data": []
+    }
+   }
+  },
+  {
+   "id": "NZ",
+   "type": "geographical_area",
+   "attributes": {
+    "id": "NZ",
+    "description": "New Zealand",
+    "geographical_area_id": "NZ",
+    "geographical_area_sid": 425
+   }
+  },
+  {
+   "id": "CD01101",
+   "type": "footnote",
+   "attributes": {
+    "code": "CD01101",
+    "description": "Art 103 of Regulation (EU) 2015/2447<br/>Exemptions from the obligation to provide a statement on origin<br/>(Article 64(1) of the Code)<br/>1.   The following products shall be exempted from the obligation to make out and produce a statement on origin:<br/>(a) products sent as small packages from private persons to private persons, the total value of which does not exceed EUR 500;<br/>(b) products forming part of travellers’ personal luggage, the total value of which does not exceed EUR 1 200.<br/>2.   The products referred to in paragraph 1 shall meet the following conditions:<br/>(a) they are not imported by way of trade;<br/>(b) they have been declared as meeting the conditions for benefiting from the GSP scheme;<br/>(c) there is no doubt as to the veracity of the declaration referred to in point (b).<br/>3.   For the purposes of point (a) of paragraph 2, imports shall not be considered as imports by way of trade if all the following conditions are met:<br/>(a) the imports are occasional;<br/>(b) the imports consist solely of products for the personal use of the recipients or travellers or their families;<br/>(c) it is evident from the nature and quantity of the products that no commercial purpose is in view.<br/>",
+    "formatted_description": "Art 103 of Regulation (EU) 2015/2447<br/>Exemptions from the obligation to provide a statement on origin<br/>(Article 64(1) of the Code)<br/>1.   The following products shall be exempted from the obligation to make out and produce a statement on origin:<br/>(a) products sent as small packages from private persons to private persons, the total value of which does not exceed EUR 500;<br/>(b) products forming part of travellers’ personal luggage, the total value of which does not exceed EUR 1 200.<br/>2.   The products referred to in paragraph 1 shall meet the following conditions:<br/>(a) they are not imported by way of trade;<br/>(b) they have been declared as meeting the conditions for benefiting from the GSP scheme;<br/>(c) there is no doubt as to the veracity of the declaration referred to in point (b).<br/>3.   For the purposes of point (a) of paragraph 2, imports shall not be considered as imports by way of trade if all the following conditions are met:<br/>(a) the imports are occasional;<br/>(b) the imports consist solely of products for the personal use of the recipients or travellers or their families;<br/>(c) it is evident from the nature and quantity of the products that no commercial purpose is in view.<br/>"
+   }
+  }
+ ]
+}
