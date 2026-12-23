@@ -41,8 +41,8 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
 ## 2. Git, branches and how changes reach the owner
 
 - Work branch: `claude/laughing-hopper-xd5urh`. **The owner's PC updates itself from git at every
-  start** (`scripts/launch.py`: fetch + `merge --ff-only`). So never push unfinished or untested work:
-  push only after the full checks pass.
+  start** (`scripts/launch.py`: fetch of the branch it follows + `merge --ff-only`). So never push
+  unfinished or untested work: push only after the full checks pass.
 - After each finished round, the owner has approved merging into `main` (every round so far, merge
   method "merge"); scheduled workflows run from `main`. After a merge: `git fetch origin main && git checkout
   -B claude/laughing-hopper-xd5urh origin/main && git push -u origin claude/laughing-hopper-xd5urh`.
@@ -66,7 +66,7 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
    then in a worktree (`git worktree add` once, then `git fetch <repo> $SHA && git reset --hard $SHA &&
    git clean -qfd -e frontend/node_modules`; symlink `frontend/node_modules` from the main checkout).
 2. Backend: `cd backend && PALADEX_ENV_FILE=/nonexistent .venv/bin/python -m pytest -x -q -o addopts=""`
-   (2,172 tests on 23 Dec; two minutes with `-n 3` of pytest-xdist). Without `-o addopts=""` the
+   (2,174 tests on 23 Dec; two minutes with `-n 3` of pytest-xdist). Without `-o addopts=""` the
    "N passed" line is hidden by the repo's `-q` default. Tests set `PALADEX_CORRECTIONS_SYNC=false` themselves.
 3. Frontend: `npx tsc --noEmit -p .`, `node tests/run.mjs` (208 tests), `npx vite build`.
 4. The built `frontend/dist` IS committed (the owner's PC has no Node): copy the build from the clean
@@ -370,6 +370,11 @@ old version, eight minutes of collecting, update; then every current value again
 **Every official source was compared with its publisher on 23 Dec: nothing was behind.** Newest months
 held: Argentina, Brazil, Chile, Ukraine, Uruguay 2026-11; EU weekly imports 2026-W51; Eurostat, UK, US
 Census 2026-10; Mexico, Comtrade 2026-09. Prices: Siena 2026-W52, Cuneo and ISMEA 2026-11, USDA 2026-10.
+
+**Fourth problem: an update of the program could fail to arrive.** The launcher downloaded every branch of the
+repository within 90 seconds, and the other projects hold 1.4 GB (75 seconds here on a computer without
+them): one big upload there, or a slow line, and Paladex would have stayed on the old version at every start. It
+now asks for the branch it follows only (3 seconds) and lets a slow download get to its end.
 
 Repaired sources:
 - **Ukraine**: since 17 Dec one file is replaced every month; the others are in its version history.

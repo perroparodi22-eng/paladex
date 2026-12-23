@@ -3,13 +3,15 @@
 Run by the start scripts ("Avvia Paladex") with the application's own Python, after they have
 created the environment on the first start. Steps:
 
-1. Update. If this folder is a git checkout and git is installed: `git fetch` (gives up after
-   90 s), then a fast-forward of the program files (`git merge --ff-only`, local and quick, so a
-   time-out never stops git half-way through changing them). It never asks for a password and
-   never merges; any problem (no internet, changes made by hand in the folder) only means that
-   the current version starts. Data (`data/`) and keys (`.env`) are not part of the program and
-   are never touched. To turn it off: create an empty file named `.no-auto-update` in this
-   folder, or set PALADEX_AUTO_UPDATE=false in `.env`.
+1. Update. If this folder is a git checkout and git is installed: ask whether the branch it follows
+   has a new version (gives up after 30 s), download that branch only (`git fetch`: a slow line
+   gets its time, one on which nothing arrives any more does not), then a fast-forward of the
+   program files (`git merge --ff-only`, local and quick, so a time-out never stops git half-way
+   through changing them). It never asks for a password and never merges; any problem (no
+   internet, changes made by hand in the folder) only means that the current version starts.
+   Data (`data/`) and keys (`.env`) are not part of the program and are never touched. To turn
+   it off: create an empty file named `.no-auto-update` in this folder, or set
+   PALADEX_AUTO_UPDATE=false in `.env`.
 2. Requirements. When backend/requirements.txt changed since the last installation (an update
    added a library), they are installed again. If that fails and a library is missing, the
    window says so and waits instead of showing an error and closing.
@@ -32,6 +34,9 @@ REQUIREMENTS = BACKEND / "requirements.txt"
 STAMP = BACKEND / ".venv" / "paladex-requirements.sha256"
 OFF = ("0", "false", "no", "off")
 MIN_PYTHON = (3, 11)
+ANSWER_WITHIN_S = 30            # "is there a new version?": without a connection the start waits no longer
+DOWNLOAD_WITHIN_S = 900
+GIVE_UP_WHEN_STUCK = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60")     # bytes a second, seconds
 
 
 def say(it: str, en: str) -> None:
@@ -79,9 +84,22 @@ def update(root: Path = ROOT) -> str:
         return "no-git"
     try:
         before = _git(git, root, "rev-parse", "HEAD", timeout=15).stdout.strip()
+        followed = _git(git, root, "rev-parse", "--abbrev-ref", "@{upstream}", timeout=15)
+        if followed.returncode != 0:
+            return "failed"
+        # Only the branch this folder follows (origin/main): the repository also holds other
+        # projects, more than a gigabyte, and a big upload there would use up the time allowed.
+        remote, _, branch = followed.stdout.strip().partition("/")
+        newest = _git(git, root, "ls-remote", "--exit-code", remote, f"refs/heads/{branch}", timeout=ANSWER_WITHIN_S)
+        if newest.returncode != 0:
+            return "failed"
+        if newest.stdout.partition("\t")[0] == before:
+            return "current"
+        say("Scarico l'ultima versione di Paladex...", "Downloading the latest version of Paladex...")
         # The download may be cut short (slow or no connection); the files are then moved
         # forward locally, without a time limit that could stop git half-way through.
-        if _git(git, root, "fetch", "--quiet", timeout=90).returncode != 0:
+        if _git(git, root, *GIVE_UP_WHEN_STUCK, "fetch", "--quiet", remote, branch,
+                timeout=DOWNLOAD_WITHIN_S).returncode != 0:
             return "failed"
         if _git(git, root, "merge", "--ff-only", "--quiet", "@{upstream}", timeout=900).returncode != 0:
             return "failed"

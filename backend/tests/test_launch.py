@@ -42,12 +42,58 @@ def publish(work: Path, text: str) -> None:
     git(work, "commit", "-qam", text.strip()), git(work, "push", "-q")
 
 
+def publish_new(work: Path, branch: str, name: str) -> None:
+    """A branch of its own, with a file of its own."""
+    git(work, "checkout", "-qB", branch), (work / name).write_text(name)
+    git(work, "add", "."), git(work, "commit", "-qm", name), git(work, "push", "-q", "-u", "origin", branch)
+
+
 def test_pulls_a_new_version_then_reports_current(repos):
     work, clone = repos
     publish(work, "v2\n")
     assert launch.update(clone) == "updated"
     assert (clone / "app.txt").read_text() == "v2\n"
     assert launch.update(clone) == "current"
+
+
+def test_downloads_only_the_branch_it_follows(repos, tmp_path):
+    """The repository also holds other projects: their files must not use up the time for the update."""
+    work, clone = repos
+    publish_new(work, "team/next", "next.txt")
+    follower = tmp_path / "follower"
+    git(tmp_path, "clone", "-q", "-b", "team/next", git(clone, "remote", "get-url", "origin"), str(follower))
+    git(work, "checkout", "-q", "main")
+    publish_new(work, "videos", "video.bin")
+    git(work, "checkout", "-q", "main")
+    publish(work, "v2\n")
+    assert launch.update(clone) == "updated" and (clone / "app.txt").read_text() == "v2\n"
+    assert "videos" not in git(clone, "branch", "-r") and launch.update(clone) == "current"
+    # a branch with a slash in its name is followed too, and main's new version is not its business
+    assert launch.update(follower) == "current"
+    git(work, "checkout", "-q", "team/next")
+    publish(work, "next 2\n")
+    assert launch.update(follower) == "updated" and (follower / "app.txt").read_text() == "next 2\n"
+
+
+def test_a_slow_download_gets_time_and_a_dead_connection_does_not(repos, monkeypatch):
+    work, clone = repos
+    asked, real = [], launch._git
+
+    def spy(git_, root, *args, timeout):
+        asked.append((next(a for a in args if a in ("rev-parse", "ls-remote", "fetch", "merge")), timeout))
+        if asked[-1][0] == "ls-remote" and no_answer:
+            raise subprocess.TimeoutExpired("git", timeout)
+        return real(git_, root, *args, timeout=timeout)
+
+    monkeypatch.setattr(launch, "_git", spy)
+    no_answer = False
+    assert launch.update(clone) == "current" and "fetch" not in dict(asked)          # nothing new: no download
+    publish(work, "v2\n")
+    no_answer = True
+    asked.clear()
+    assert launch.update(clone) == "failed" and sum(t for _, t in asked) <= 60 and "fetch" not in dict(asked)
+    no_answer = False
+    assert launch.update(clone) == "updated" and dict(asked)["fetch"] >= 600
 
 
 def test_local_changes_or_no_connection_never_block_the_start(repos, tmp_path):
