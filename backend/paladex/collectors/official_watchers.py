@@ -130,7 +130,8 @@ from bs4 import BeautifulSoup, Tag
 from sqlalchemy import select
 
 from ..enums import Reliability, SourceKind
-from ..models import AppSetting, RegulationItem
+from ..models import RegulationItem
+from ..pages_first import step_by_step
 from ..services import ocr
 from .base import CollectContext, Collector, CollectorError, FetchResult, Offline
 
@@ -399,22 +400,6 @@ def _short_reference(prefix: str, ident: str) -> str:
     if len(ref) <= 200:
         return ref
     return f"{prefix}{ident[:150]}~{hashlib.sha1(ident.encode()).hexdigest()[:16]}"
-
-
-def _get_state(session, key: str) -> dict:
-    """Per-collector bookkeeping (not observations), same convention as the other collectors."""
-    row = session.get(AppSetting, f"collector_state:{key}")
-    return dict(row.value) if row is not None and isinstance(row.value, dict) else {}
-
-
-def _set_state(session, key: str, value: dict) -> None:
-    full_key = f"collector_state:{key}"
-    value = json.loads(json.dumps(value))       # a fresh object, so the JSON column sees the change
-    row = session.get(AppSetting, full_key)
-    if row is None:
-        session.add(AppSetting(key=full_key, value=value))
-    else:
-        row.value = value
 
 
 def _iso_date(value: Any) -> date | None:
@@ -753,7 +738,7 @@ def pdf_text(content: bytes, max_pages: int = PDF_MAX_PAGES) -> str:
         import pdfplumber
 
         with pdfplumber.open(io.BytesIO(content)) as pdf:
-            return "\n".join((p.extract_text() or "") for p in pdf.pages[:max_pages])
+            return "\n".join((p.extract_text() or "") for p in step_by_step(pdf.pages[:max_pages]))
     except Exception as exc:  # noqa: BLE001 - pdfminer raises many exception types on damaged files
         log.warning("PDF text extraction failed: %s", exc)
         return ""
@@ -892,9 +877,13 @@ MAPA_NEWS = NewsFeed(
     pages=2, backfill_pages=5, body_candidate=is_eu_listing_pt,
 )
 
-# DOU search (Imprensa Nacional). Parameters and the results <script> as used by Ro-DOU (unverified here).
+# DOU search (Imprensa Nacional). Since late November 2026 every address of www.in.gov.br leads to the
+# publisher's home page, which says "Busca do DOU em manutenção" (search under maintenance).
 DOU_SEARCH_URL = "https://www.in.gov.br/consulta/-/buscar/dou"
 DOU_ITEM_BASE = "https://www.in.gov.br/web/dou/-/"
+DOU_MAINTENANCE_RE = re.compile(r"busca do dou em manutencao")
+# The printed page of the gazette (the certified PDF), which stays online: 515 = Section 1, ordinary edition.
+DOU_PRINTED_PAGE_URL = "https://pesquisa.in.gov.br/imprensa/jsp/visualiza/index.jsp?jornal=515&pagina={page}&data={day:%d/%m/%Y}"
 DOU_SCRIPT_ID = "_br_com_seatecnologia_in_buscadou_BuscaDouPortlet_params"
 DOU_QUERIES: tuple[str, ...] = ('"mel"', '"apícola"', '"apicultura"')
 DOU_SECTION = "do1"                  # Section 1: normative acts
@@ -917,6 +906,17 @@ def dou_window(last_complete: str | None, ref: date, force: bool = False) -> str
     return "ano"
 
 
+class DouInMaintenance(CollectorError):
+    """The publisher has closed the gazette's search for the time being."""
+
+
+def dou_act_url(url_title: str, section: str | None, page: str | None, day: date | None) -> str:
+    """The page of the gazette the act is printed on; its web version when that page is not known."""
+    if section == "DO1" and day is not None and (page or "").isdigit():
+        return DOU_PRINTED_PAGE_URL.format(page=page, day=day)
+    return DOU_ITEM_BASE + url_title
+
+
 @dataclass
 class DouAct:
     url_title: str
@@ -931,7 +931,7 @@ class DouAct:
 
     @property
     def url(self) -> str:
-        return DOU_ITEM_BASE + self.url_title
+        return dou_act_url(self.url_title, self.section, self.page, self.published_at)
 
     @property
     def is_mapa(self) -> bool:
@@ -941,12 +941,14 @@ class DouAct:
 def parse_dou_search(content: bytes, url: str | None = None) -> tuple[list[DouAct], list[str]]:
     """Results of one DOU search page, from the JSON in the results <script>.
 
-    Raises ``SchemaDrift`` when the script, its JSON or its ``jsonArray`` is missing, or when no
-    result carries ``urlTitle`` and ``title``. An empty ``jsonArray`` is a valid answer. `url`
-    (the page read) is named in the error."""
+    Raises ``DouInMaintenance`` when the publisher says the search is closed, ``SchemaDrift`` when
+    the script, its JSON or its ``jsonArray`` is missing, or when no result carries ``urlTitle`` and
+    ``title``. An empty ``jsonArray`` is a valid answer. `url` (the page read) is named in the error."""
     soup = BeautifulSoup(content, "lxml")
     where = f"DOU search ({url})" if url else "DOU search"
     tag = soup.find("script", id=DOU_SCRIPT_ID)
+    if tag is None and DOU_MAINTENANCE_RE.search(fold(content.decode("utf-8", errors="replace"))):
+        raise DouInMaintenance(f"{where}: search under maintenance")
     if tag is None:
         raise SchemaDrift(f"{where}: the results script #{DOU_SCRIPT_ID} is missing (page title "
                           f"{_page_title(soup)!r}); the search page has changed")
@@ -1001,34 +1003,50 @@ class BrMapaHoneyCollector(Collector):
     category = "regulation"
     country_iso3 = "BRA"
     language = "pt"
-    expected_update = "Controllo giornaliero; gli avvisi sul miele sono occasionali: settimane senza novità sono normali"
-    expected_update_en = "Daily check; honey notices are event-driven, so weeks with no new item are normal"
-    expected_max_age_days = 120
+    expected_update = "Controllo giornaliero; gli avvisi sul miele sono occasionali: mesi senza novità sono normali"
+    expected_update_en = "Daily check; honey notices are event-driven, so months with no new item are normal"
+    expected_max_age_days = 270     # none came out for 259 days (December 2025 to September 2026)
     terms_note = (
         "Brazilian federal government content (gov.br, Diário Oficial da União): public information, reuse with "
-        "attribution. PAGE WATCHER: it reads the MAPA news listing and the DOU search page as HTML. Their layout "
-        "was reconstructed without live access and may need adjustment; a run fails with a clear message when "
-        "the expected structure is not found. Texts are kept verbatim in Portuguese (never machine-translated). "
-        "Only honey items are kept, including EU third-country list news whose article body names honey."
+        "attribution. PAGE WATCHER: it reads the MAPA news listing and the DOU search page as HTML; a run fails "
+        "with a clear message when the expected structure is not found. Texts are kept verbatim in Portuguese "
+        "(never machine-translated). Only honey items are kept, including EU third-country list news whose "
+        "article body names honey."
     )
     schedule = {"trigger": "cron", "hour": 6, "minute": 50}
 
     def collect(self, ctx: CollectContext) -> None:
         _polite(ctx)
-        state = _get_state(ctx.session, self.key)
+        state = ctx.load_state()
         runner = _FeedRunner(ctx)
 
         def news() -> None:
             run_news_feed(ctx, MAPA_NEWS, state)
-            _set_state(ctx.session, self.key, state)
+            ctx.save_state(state)
 
         def dou() -> None:
-            self._dou(ctx, state)
-            _set_state(ctx.session, self.key, state)
+            self._link_printed_pages(ctx)
+            try:
+                self._dou(ctx, state)
+            except DouInMaintenance:            # `dou_complete` stays: the acts missed are read when it reopens
+                last = state.get("dou_complete")
+                ctx.warn("Diário Oficial da União: the publisher has closed its search for maintenance"
+                         f"{f' (last read on {last})' if last else ''}; acts published meanwhile will be read "
+                         "when it reopens. The ministry's own news were read normally")
+            ctx.save_state(state)
 
         runner.run(MAPA_NEWS.label, news)
         runner.run("Diário Oficial da União (DOU search)", dou)
         runner.finish()
+
+    def _link_printed_pages(self, ctx: CollectContext) -> None:
+        """Acts stored with the address of their web version, now closed: link the printed page."""
+        for act in ctx.session.scalars(select(RegulationItem).where(
+            RegulationItem.source_id == ctx.source.id, RegulationItem.url.startswith(DOU_ITEM_BASE),
+        )):
+            extra = act.extra or {}
+            act.url = dou_act_url(act.url.removeprefix(DOU_ITEM_BASE), extra.get("dou_section"), extra.get("page"),
+                                  act.published_at)
 
     def _dou(self, ctx: CollectContext, state: dict) -> None:
         t = today()
@@ -1343,13 +1361,13 @@ class ArSenasaHoneyCollector(Collector):
 
     def collect(self, ctx: CollectContext) -> None:
         _polite(ctx)
-        state = _get_state(ctx.session, self.key)
+        state = ctx.load_state()
         runner = _FeedRunner(ctx)
 
         def wrap(fn: Callable[[], None]) -> Callable[[], None]:
             def inner() -> None:
                 fn()
-                _set_state(ctx.session, self.key, state)
+                ctx.save_state(state)
             return inner
 
         runner.run(SENASA_NEWS.label, wrap(lambda: run_news_feed(ctx, SENASA_NEWS, state)))
@@ -1904,7 +1922,7 @@ class InDgftHoneyCollector(Collector):
 
     def collect(self, ctx: CollectContext) -> None:
         _polite(ctx)
-        state = _get_state(ctx.session, self.key)
+        state = ctx.load_state()
         doc = ctx.fetch(DGFT_LIST_URL, headers=HTML_HEADERS, title="DGFT notifications")
         rows, problems = parse_dgft_notifications(doc.content, doc.url)     # SchemaDrift: run fails
         for p in problems[:10]:
@@ -1949,7 +1967,7 @@ class InDgftHoneyCollector(Collector):
                      f"(at most {DGFT_MAX_PDFS} per run)")
         state["pdf_attempts"] = attempts
         state["list_checked"] = today().isoformat()
-        _set_state(ctx.session, self.key, state)
+        ctx.save_state(state)
 
     def _read_terms(self, ctx: CollectContext, n: DgftNotification, pdf: FetchResult) -> tuple[str, MepTerms, str | None]:
         """(text, terms, text source) of a notification PDF. Source "pdf_text" (text layer),

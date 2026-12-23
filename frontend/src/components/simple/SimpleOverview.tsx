@@ -8,7 +8,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AiBadge, DemoBadge, TranslatedBadge } from '@/components/ui'
 import type {
-  BriefingBlock, BriefingBullet, NewsBlock, OverviewData, PriceTile, PricesBlock, QualityBlock, StatusBlock, TradeBlock,
+  BriefingBlock, BriefingBullet, NewsBlock, OverviewData, PriceTile, PricesBlock, StatusBlock, TradeBlock,
 } from '@/components/overview/types'
 import { colorLabel } from '@/components/prices/utils'
 import { fmtMonthSpan, prevSpan, type YtdFigure, type YtdLeaders } from '@/components/trade/ytd'
@@ -51,17 +51,25 @@ export function SimpleCard({ title, sub, children, link, linkLabel, className, e
 }
 
 // ---------------------------------------------------------------------------------------------
-// Data status: one line, only when something is wrong
+// Data status: one line, only when a figure may be old, naming the sources
 // ---------------------------------------------------------------------------------------------
-export function StatusLine({ status, quality }: { status: StatusBlock; quality: QualityBlock }) {
-  const { t } = useI18n()
-  const c = status.counts
-  const late = c.aging + c.stale
-  const critical = quality.by_severity.critical ?? 0
+const NAMED_SOURCES = 3
+
+export function StatusLine({ status }: { status: StatusBlock }) {
+  const { t, lang } = useI18n()
+  // News sites are left out: one that is quiet or cannot be reached makes no figure old (Fonti lists them all).
+  const figures = status.sources.filter((s) => s.category !== 'news')
+  const failed = figures.filter((s) => s.last_run_status === 'failed')
+  const late = figures.filter((s) => !failed.includes(s) && ['aging', 'stale'].includes(s.freshness.status))
+  const names = (list: typeof figures) => {
+    const all = [...new Set(list.map((s) => shortSource(s, lang)))]
+    const more = all.length - NAMED_SOURCES
+    const shown = all.slice(0, more === 1 ? all.length : NAMED_SOURCES).join(', ')
+    return more > 1 ? t('simple.status.more', { names: shown, n: more }) : shown
+  }
   const parts = [
-    c.failed > 0 && t(c.failed === 1 ? 'simple.status.failed1' : 'simple.status.failed', { n: c.failed }),
-    late > 0 && t(late === 1 ? 'simple.status.late1' : 'simple.status.late', { n: late }),
-    critical > 0 && t(critical === 1 ? 'simple.status.critical1' : 'simple.status.critical', { n: critical }),
+    failed.length > 0 && t(failed.length === 1 ? 'simple.status.failed1' : 'simple.status.failed', { names: names(failed) }),
+    late.length > 0 && t('simple.status.late', { names: names(late) }),
   ].filter(Boolean) as string[]
   const wrong = parts.length > 0 || status.offline
   if (!wrong && !status.collection_running) return null
@@ -77,7 +85,7 @@ export function StatusLine({ status, quality }: { status: StatusBlock; quality: 
         <Link to={status.link} className="group flex items-start gap-2 text-charcoal-soft">
           <span className="mt-[0.45rem] inline-block h-2 w-2 shrink-0 rounded-full bg-warn" aria-hidden />
           <span>
-            {t('simple.status.wrong', { list: parts.join(', ') })}{' '}
+            {t('simple.status.wrong', { list: parts.join('. ') })}{' '}
             <span className="whitespace-nowrap text-forest-700 underline decoration-gold/50 underline-offset-2 group-hover:decoration-gold">{t('simple.status.toSources')} →</span>
           </span>
         </Link>
@@ -100,13 +108,13 @@ function PriceRow({ tile, old }: { tile: PriceTile; old: boolean }) {
   const eur = eurOf(tile)
   const value = eur ?? tile.price_per_kg
   const cur = eur !== null ? 'EUR' : tile.currency
-  const v = plainVariety(tile.variety, lang, variety)
+  const v = plainVariety(tile.variety, lang, variety, tile.variety_raw)
   const color = tile.color_grade ? colorLabel(tile.color_grade, t) : null
   const what = [v && lang === 'it' ? v.toLowerCase() : v, color && lang === 'it' ? color.toLowerCase() : color].filter(Boolean).join(', ')
   const changeIn = tile.currency !== cur ? tile.currency : null
   const gapNote = useGapNote()
   const gap = tile.mom_pct == null ? gapNote(tile.mom_missing, tile.yoy_pct == null ? tile.yoy_missing : null) : null
-  const technical = [priceType(tile.price_type), variety(tile.variety), color, tile.terms,
+  const technical = [priceType(tile.price_type), variety(tile.variety, tile.variety_raw), color, tile.terms,
     `${fmtNumber(tile.price_value, lang, 2)} ${tile.currency}/${tile.unit}`].filter(Boolean).join(' · ')
   // the stored row behind this price: tapping the number opens "type the right one" (in the unit shown)
   const rowId = tile.row_id ?? tile.row_ids?.[0]
@@ -241,7 +249,7 @@ function YtdRow({ r, flow }: { r: YtdFigure; flow: 'import' | 'export' }) {
   )
 }
 
-function YtdSide({ side, flow, title }: { side: YtdLeaders | undefined; flow: 'import' | 'export'; title: string }) {
+function YtdSide({ side, flow, title, year }: { side: YtdLeaders | undefined; flow: 'import' | 'export'; title: string; year: number }) {
   const { t } = useI18n()
   return (
     <div className="min-w-0">
@@ -249,7 +257,7 @@ function YtdSide({ side, flow, title }: { side: YtdLeaders | undefined; flow: 'i
       {side && side.rows.length ? (
         <ul>{side.rows.slice(0, 3).map((r) => <YtdRow key={r.iso3} r={r} flow={flow} />)}</ul>
       ) : (
-        <p className="py-2 text-[0.98rem] text-muted">{t('simple.ytd.noneSide')}</p>
+        <p className="py-2 text-[0.98rem] text-muted">{t('simple.ytd.noneSide', { y: year })}</p>
       )}
     </div>
   )
@@ -258,20 +266,20 @@ function YtdSide({ side, flow, title }: { side: YtdLeaders | undefined; flow: 'i
 function YtdCard({ block }: { block: TradeBlock }) {
   const { t } = useI18n()
   const ytd = block.ytd ?? null
-  const year = ytd?.exporters?.year ?? ytd?.importers?.year
+  const side = ytd?.exporters ?? ytd?.importers
   return (
     <SimpleCard
-      title={year ? t('simple.ytd.title', { y: year }) : t('simple.ytd.titleNoYear')}
-      sub={year ? t('simple.ytd.sub', { py: year - 1 }) : undefined}
+      title={!side ? t('simple.ytd.titleNoYear') : side.is_current_year ? t('simple.ytd.title', { y: side.year }) : String(side.year)}
+      sub={side ? t('simple.ytd.sub', { y: side.year, py: side.prev_year }) : undefined}
       link={block.link} linkLabel={t('simple.ytd.all')}
       extra={ytd?.exporters?.is_demo || ytd?.importers?.is_demo ? <DemoBadge /> : undefined}
     >
-      {!ytd || year === undefined ? (
+      {!ytd || !side ? (
         <p className="py-2 text-[1rem] text-muted">{t('simple.ytd.none')}</p>
       ) : (
         <>
-          <YtdSide side={ytd.exporters} flow="export" title={t('simple.ytd.exporters')} />
-          <YtdSide side={ytd.importers} flow="import" title={t('simple.ytd.importers')} />
+          <YtdSide side={ytd.exporters} flow="export" title={t('simple.ytd.exporters')} year={side.year} />
+          <YtdSide side={ytd.importers} flow="import" title={t('simple.ytd.importers')} year={side.year} />
           <p className="mt-2 text-[0.88rem] leading-snug text-muted">{t('simple.ytd.note')}</p>
         </>
       )}
@@ -283,7 +291,7 @@ function YtdCard({ block }: { block: TradeBlock }) {
 // 3. The three most important changes, in plain words
 // ---------------------------------------------------------------------------------------------
 type Bullet = BriefingBullet & {
-  origin_iso3?: string | null; market_iso3?: string | null; variety?: string | null; terms?: string | null
+  origin_iso3?: string | null; market_iso3?: string | null; variety?: string | null; variety_raw?: string | null; terms?: string | null
   price_type?: string | null; value_per_kg?: number | null; currency?: string | null
   flow?: 'import' | 'export' | null; reporter_iso3?: string | null; partner_iso3?: string | null
   net_weight_kg?: number | null; prev_period_label?: string | null
@@ -307,7 +315,7 @@ export function usePlainBullet() {
   return (b: Bullet): string => {
     const pct = b.change_pct
     if (b.kind === 'price' && b.origin_iso3 && b.price_type && b.value_per_kg != null && b.currency && pct != null && b.period_label) {
-      const v = plainVariety(b.variety, lang, variety)
+      const v = plainVariety(b.variety, lang, variety, b.variety_raw)
       const pctText = fmtPct(Math.abs(pct), lang, 1, false)
       return t(pct >= 0 ? 'simple.change.priceUp' : 'simple.change.priceDown', {
         origin: country(b.origin_iso3),
@@ -412,7 +420,7 @@ export function SimpleOverview({ d, firstLaunch }: { d: OverviewData; firstLaunc
   const { setView } = useView()
   return (
     <div data-view="simple">
-      <StatusLine status={d.status} quality={d.quality} />
+      <StatusLine status={d.status} />
       {firstLaunch}
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2 xl:gap-6">
         <PricesCard block={d.prices} today={d.today} />

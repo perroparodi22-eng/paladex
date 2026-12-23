@@ -57,7 +57,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
   const t = useCallback(
     (key: string, vars?: Record<string, string | number>) => {
-      let s = DICTS[lang][key] ?? DICTS.it[key] ?? key
+      // one thing reads in the singular, where the page has such a text: 'more1' next to 'more'
+      let s = (String(vars?.n) === '1' && DICTS[lang][`${key}1`]) || (DICTS[lang][key] ?? DICTS.it[key] ?? key)
       if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v))
       return s
     },

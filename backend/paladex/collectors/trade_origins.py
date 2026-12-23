@@ -26,6 +26,14 @@ re-published on 2026-10-28/29, 2026-06..2026-10 on 2026-11-03), so after the bac
 ``UA_MAX_DOWNLOADS_PER_RUN`` changed files are read per run, newest first; the rest follow at the
 next runs (a forced run re-reads every file of the window, 480 MB). The newest file is fresh: 2026-10
 was online on 2026-11-03.
+Since 17 Dec 2026 the new month no longer gets a resource of its own: one resource, "BI_Trade_EN", is
+replaced every month. Its month is in the file name (``bi_trade_2026-11_en.csv.gz``) and the earlier
+months are in the resource's version history (``resource_show`` -> ``resource_revisions``; a HEAD
+request on a version names its file). The history is read only for months not held yet and not listed
+on their own, so a computer switched off for months misses none. (Seven of the months re-uploaded
+that day, 2023-05..2026-10, were compared with the rows already stored: identical to the dollar.)
+The files are also sent with ``Content-Encoding: gzip`` now, so the download arrives unpacked: the
+listed size is then compared with ``Content-Length`` (the packed bytes), not with the text received.
 
 Rejected for Ukraine:
 * State Statistics Service (Держстат, ukrstat.gov.ua / stat.gov.ua): during martial law its foreign
@@ -157,9 +165,10 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from dateutil.parser import isoparse
+from sqlalchemy import select
 
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, TradeFlow, Variety
-from ..models import PriceObservation, utcnow
+from ..models import PriceObservation, TradeFlowObservation, utcnow
 from ..reference.countries import AGGREGATES, country_name, lookup_iso3
 from .base import (
     CollectContext,
@@ -172,16 +181,13 @@ from .base import (
 from .trade_official import (
     MIN_UNIT_VALUE_WEIGHT_KG,
     Month,
-    _has_rows,
     _load_json,
-    _load_state,
     _norm_name,
     _num,
     _retire_absent,
-    _save_state,
-    _warn_once,
     month_label,
     resolve_country_name,
+    shift_month,
 )
 from .trade_uruguay_chile import resolve_es_country
 
@@ -194,7 +200,10 @@ log = logging.getLogger(__name__)
 UA_PACKAGE_ID = "scsu-bi-trade-src-en"
 UA_PACKAGE_URL = "https://data.gov.ua/api/3/action/package_show"
 UA_DATASET_PAGE = f"https://data.gov.ua/dataset/{UA_PACKAGE_ID}"
-UA_RESOURCE_RE = re.compile(r"BI_trade_(\d{4})-(\d{2})_EN")
+UA_RESOURCE_URL = "https://data.gov.ua/api/3/action/resource_show"
+UA_RESOURCE_RE = re.compile(r"BI_trade_(\d{4})-(\d{2})_EN")                  # name of a one-month resource
+UA_FILE_RE = re.compile(r"\bbi_trade_(\d{4})-(\d{2})_en(?=[-.])", re.I)     # name of a monthly file
+UA_MAX_VERSION_CHECKS = 60            # versions of the monthly-replaced file identified per run (HEAD requests)
 UA_HONEY_CODE = "0409000000"
 UA_BACKFILL_YEARS = 3                 # the newest data year and this many calendar years before it
 UA_MAX_DOWNLOADS_PER_RUN = 12         # changed files read per run once the backfill is done
@@ -225,6 +234,7 @@ class UaResource:
     modified: date | None
     md5: str | None
     size: int | None
+    rolling: bool = False         # the resource replaced every month (its earlier months: `parse_ua_versions`)
 
     @property
     def label(self) -> str:
@@ -233,6 +243,21 @@ class UaResource:
     @property
     def signature(self) -> str:
         return f"{self.resource_id}|{self.md5 or self.last_modified}"
+
+    def same_file(self, signature: str | None) -> bool:
+        """Is `signature` (of a file read earlier) this very file? The newest month's file keeps its MD5
+        when the next month moves it to the version history: it is not downloaded again."""
+        return signature == self.signature or bool(self.md5 and signature and signature.endswith(f"|{self.md5}"))
+
+
+@dataclass(frozen=True)
+class UaVersion:
+    """An earlier file of the resource that is replaced every month."""
+    number: int
+    url: str
+    md5: str | None
+    size: int | None
+    uploaded: str                 # when it became the current file ("" when unknown)
 
 
 def _ua_date(raw: Any) -> date | None:
@@ -244,9 +269,21 @@ def _ua_date(raw: Any) -> date | None:
         return None
 
 
+def _ua_md5(raw: Any) -> str | None:
+    md5 = str(raw or "").strip().lower()
+    return md5 if re.fullmatch(r"[0-9a-f]{32}", md5) else None
+
+
+def ua_file_month(text: Any) -> Month | None:
+    """Month named by a file name, download URL or Content-Disposition ("bi_trade_2026-11_en.csv.gz")."""
+    m = UA_FILE_RE.search(str(text or ""))
+    return (int(m.group(1)), int(m.group(2))) if m and 1 <= int(m.group(2)) <= 12 else None
+
+
 def parse_ua_package(content: bytes) -> tuple[dict[Month, UaResource], list[str]]:
     """CKAN ``package_show``: the monthly EN files by month (the newest upload when a month is listed
-    twice) and notes about duplicates. Fails loudly when the answer or the file naming changed."""
+    twice) and notes about duplicates. The month is in the resource's name, or only in its file name
+    (the resource replaced every month). Fails loudly when the answer or the file naming changed."""
     doc = _load_json(content, "data.gov.ua package_show")
     if not isinstance(doc, dict) or doc.get("success") is not True or not isinstance(doc.get("result"), dict):
         raise CollectorError(f"data.gov.ua package_show: unexpected answer ({str(doc)[:160]!r}); dataset gone?")
@@ -258,20 +295,21 @@ def parse_ua_package(content: bytes) -> tuple[dict[Month, UaResource], list[str]
     for r in res:
         if not isinstance(r, dict):
             continue
-        m = UA_RESOURCE_RE.fullmatch(str(r.get("name") or "").strip())
-        if not m or not 1 <= int(m.group(2)) <= 12:
+        name, url = str(r.get("name") or "").strip(), str(r.get("url") or "").strip()
+        m = UA_RESOURCE_RE.fullmatch(name)
+        file_name = urlsplit(url).path.rsplit("/", 1)[-1]
+        month = (int(m.group(1)), int(m.group(2))) if m else ua_file_month(file_name)
+        if month is None or not 1 <= month[1] <= 12:
             continue
-        url = str(r.get("url") or "").strip()
         if not url.startswith("https://"):
-            notes.append(f"{r.get('name')}: no https download URL ({url[:80]!r}); ignored")
+            notes.append(f"{name}: no https download URL ({url[:80]!r}); ignored")
             continue
-        md5 = str(r.get("file_hash_sum") or "").strip().lower()
         size = r.get("size")
-        item = UaResource(month=(int(m.group(1)), int(m.group(2))), resource_id=str(r.get("id") or ""),
-                          name=str(r.get("name")), url=url, last_modified=str(r.get("last_modified") or r.get("created") or ""),
+        item = UaResource(month=month, resource_id=str(r.get("id") or ""), name=name if m else file_name, url=url,
+                          last_modified=str(r.get("last_modified") or r.get("created") or ""),
                           modified=_ua_date(r.get("last_modified") or r.get("created")),
-                          md5=md5 if re.fullmatch(r"[0-9a-f]{32}", md5) else None,
-                          size=int(size) if isinstance(size, int) else None)
+                          md5=_ua_md5(r.get("file_hash_sum")), size=int(size) if isinstance(size, int) else None,
+                          rolling=m is None)
         prev = out.get(item.month)
         if prev is not None:
             keep, drop = (item, prev) if item.last_modified > prev.last_modified else (prev, item)
@@ -282,6 +320,33 @@ def parse_ua_package(content: bytes) -> tuple[dict[Month, UaResource], list[str]
     if not out:
         raise CollectorError("data.gov.ua package_show: no BI_trade_YYYY-MM_EN file found (naming changed?)")
     return out, notes
+
+
+def parse_ua_versions(content: bytes) -> list[UaVersion]:
+    """CKAN ``resource_show`` of the resource replaced every month: its earlier files, newest first.
+    The portal dates a version when the next file replaces it, so a file was uploaded when the version
+    before it was closed."""
+    doc = _load_json(content, "data.gov.ua resource_show")
+    if not isinstance(doc, dict) or doc.get("success") is not True or not isinstance(doc.get("result"), dict):
+        raise CollectorError(f"data.gov.ua resource_show: unexpected answer ({str(doc)[:160]!r})")
+    found = {}
+    for r in doc["result"].get("resource_revisions") or []:
+        if isinstance(r, dict) and isinstance(r.get("version"), int) and str(r.get("url") or "").startswith("https://"):
+            found[r["version"]] = r
+    out = []
+    for n in sorted(found, reverse=True):
+        r, before = found[n], found.get(n - 1)
+        out.append(UaVersion(number=n, url=r["url"], md5=_ua_md5(r.get("file_hash_sum")),
+                             size=r["size"] if isinstance(r.get("size"), int) else None,
+                             uploaded=str((before or {}).get("resource_created") or "")))
+    return out
+
+
+def _months(start: Month, end: Month) -> list[Month]:
+    out = [start]
+    while out[-1] < end:
+        out.append(shift_month(out[-1], 1))
+    return out
 
 
 def ua_window(latest: Month) -> tuple[Month, Month]:
@@ -321,11 +386,15 @@ class UaParse:
     total_rows: int = 0
 
 
-def parse_ua_month(gz: bytes, month: Month) -> UaParse:
-    """One monthly file (gzipped CSV): its honey export rows. Fails loudly when the file is not a
-    gzipped CSV of the expected layout or is another month."""
+def _is_gzip(body: bytes) -> bool:
+    return body[:2] == b"\x1f\x8b"
+
+
+def parse_ua_month(body: bytes, month: Month) -> UaParse:
+    """One monthly file (CSV, gzipped or unpacked in transit): its honey export rows. Fails loudly when
+    the file is not a CSV of the expected layout, is cut short or is another month."""
     try:
-        text = gzip.decompress(gz).decode("utf-8-sig")
+        text = (gzip.decompress(body) if _is_gzip(body) else body).decode("utf-8-sig")
     except (OSError, EOFError, zlib.error) as exc:
         raise CollectorError(f"customs file {month_label(month)}: not a gzip file ({exc})") from exc
     except UnicodeDecodeError as exc:
@@ -346,7 +415,9 @@ def parse_ua_month(gz: bytes, month: Month) -> UaParse:
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(header)
     other_month = 0
+    last: list[str] = header
     for row in reader:
+        last = row
         out.total_rows += 1
         if len(row) != width:
             if any("409" in c for c in row):
@@ -391,6 +462,10 @@ def parse_ua_month(gz: bytes, month: Month) -> UaParse:
         out.rows.append(UaRow(partner=partner, origin=re.sub(r"\s+", " ", row[ix["State of origin"]]).strip(),
                               customs=re.sub(r"\s+", " ", row[ix["Customs"]]).strip(), export_usd=exp,
                               kg=ekg, kg_basis=basis, code=code))
+    if not _is_gzip(body) and len(last) != width:
+        # Unpacked in transit: no gzip checksum to rely on, but a file cut short ends in a broken row.
+        raise CollectorError(f"customs file {month_label(month)}: the last row is incomplete (download cut short?); "
+                             "nothing stored")
     if other_month and other_month == out.honey_rows:
         raise CollectorError(f"customs file {month_label(month)} holds another month's rows; nothing stored")
     if other_month:
@@ -467,17 +542,23 @@ class UaCustomsHoneyExportsCollector(Collector):
     schedule = {"trigger": "cron", "day": "2-14", "day_of_week": "mon,wed,fri", "hour": 10, "minute": 17}
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         pkg = ctx.fetch(UA_PACKAGE_URL, params={"id": UA_PACKAGE_ID}, headers={"Accept": "application/json"},
                         title="data.gov.ua: State Customs Service monthly trade files (package_show)")
         resources, notes = parse_ua_package(pkg.content)
         for n in notes:
-            _warn_once(ctx, state, f"dup:{n[:60]}", f"data.gov.ua: {n}")
+            ctx.warn_once(state, f"dup:{n[:60]}", f"data.gov.ua: {n}")
         latest = max(resources)
         start, end = ua_window(latest)
-        months = sorted((m for m in resources if start <= m <= end), reverse=True)
-        backfill = ctx.force or not _has_rows(ctx)
+        backfill = ctx.force or not ctx.has_rows(TradeFlowObservation)
         done = state.setdefault("months", {})
+        self._adopt_held(ctx, done)
+        rolling = next((r for r in resources.values() if r.rolling), None)
+        unlisted = {m for m in _months(start, end) if m not in resources
+                    and self._outdated(done.get(month_label(m)), m, latest)}
+        if rolling and unlisted:
+            resources.update(self._from_history(ctx, state, rolling, unlisted))
+        months = sorted((m for m in resources if start <= m <= end), reverse=True)
         todo = [m for m in months if self._needs(ctx, done.get(month_label(m)), resources[m], latest)]
         if not backfill and len(todo) > UA_MAX_DOWNLOADS_PER_RUN:
             log.info("[%s] %d changed files; %d read now, the rest at the next runs", self.key, len(todo),
@@ -488,19 +569,63 @@ class UaCustomsHoneyExportsCollector(Collector):
             if self._pull_month(ctx, state, res, latest):
                 done[res.label] = {"sig": res.signature, "status": ua_data_status(m[0], latest[0]).value,
                                    "parser": UA_PARSER_VERSION}
-            _save_state(ctx, state)
+            ctx.save_state(state)
             ctx.checkpoint()
         state.update({"latest": month_label(latest), "checked_at": utcnow().isoformat(timespec="seconds")})
         if not todo:
             log.info("[%s] no changed file (newest %s)", self.key, month_label(latest))
-        _save_state(ctx, state)
+        ctx.save_state(state)
 
     @staticmethod
-    def _needs(ctx: CollectContext, rec: dict | None, res: UaResource, latest: Month) -> bool:
-        if ctx.force or not rec:
-            return True
-        return (rec.get("sig") != res.signature or rec.get("parser") != UA_PARSER_VERSION
-                or rec.get("status") != ua_data_status(res.month[0], latest[0]).value)
+    def _outdated(rec: dict | None, month: Month, latest: Month) -> bool:
+        return (not rec or rec.get("parser") != UA_PARSER_VERSION
+                or rec.get("status") != ua_data_status(month[0], latest[0]).value)
+
+    @classmethod
+    def _needs(cls, ctx: CollectContext, rec: dict | None, res: UaResource, latest: Month) -> bool:
+        return ctx.force or cls._outdated(rec, res.month, latest) or not res.same_file(rec.get("sig"))
+
+    @staticmethod
+    def _adopt_held(ctx: CollectContext, done: dict) -> None:
+        """Months already in the database but not in this computer's notes (they came with the starter
+        data): each row names the file it was read from, so the same file is not downloaded again."""
+        rows = ctx.session.scalars(select(TradeFlowObservation).where(
+            TradeFlowObservation.source_id == ctx.source.id, TradeFlowObservation.is_current.is_(True),
+            TradeFlowObservation.partner_iso3 == "WLD"))
+        for row in rows:
+            x = row.extra or {}
+            file = x.get("file_md5") or x.get("file_last_modified")
+            if row.period_label not in done and x.get("resource_id") and file:
+                done[row.period_label] = {"sig": f"{x['resource_id']}|{file}", "status": row.data_status,
+                                          "parser": UA_PARSER_VERSION}
+
+    def _from_history(self, ctx: CollectContext, state: dict, rolling: UaResource, wanted: set[Month]
+                      ) -> dict[Month, UaResource]:
+        """The files of the `wanted` months from the version history of the resource replaced every month."""
+        doc = ctx.fetch(UA_RESOURCE_URL, params={"id": rolling.resource_id}, headers={"Accept": "application/json"},
+                        store=False)
+        known = state.setdefault("versions", {})       # version number -> its month ("" = not a monthly file)
+        out: dict[Month, UaResource] = {}
+        checks = 0
+        for v in parse_ua_versions(doc.content):        # newest first
+            if wanted <= out.keys():
+                break
+            label = known.get(str(v.number))
+            if label is None:
+                if checks >= UA_MAX_VERSION_CHECKS:
+                    log.info("[%s] version history: %d versions identified, the rest at the next run", self.key, checks)
+                    break
+                checks += 1
+                head = ctx.fetch(v.url, method="HEAD", store=False)
+                month = ua_file_month(head.headers.get("content-disposition"))
+                label = known[str(v.number)] = month_label(month) if month else ""
+            month = ua_file_month(f"bi_trade_{label}_en.")
+            if month in wanted and month not in out:
+                out[month] = UaResource(
+                    month=month, resource_id=f"{rolling.resource_id}/versions/{v.number}",
+                    name=f"bi_trade_{label}_en.csv.gz", url=v.url, last_modified=v.uploaded,
+                    modified=_ua_date(v.uploaded), md5=v.md5, size=v.size)
+        return out
 
     def _pull_month(self, ctx: CollectContext, state: dict, res: UaResource, latest: Month) -> bool:
         if res.size and res.size > UA_MAX_FILE_BYTES:
@@ -508,16 +633,19 @@ class UaCustomsHoneyExportsCollector(Collector):
                      "not downloaded")
             return False
         doc = ctx.fetch(res.url, store=False, title=f"Ukraine customs {res.name}")
-        if res.size is not None and len(doc.content) != res.size:
-            ctx.warn(f"customs file {res.name}: {len(doc.content)} bytes downloaded, data.gov.ua lists {res.size} "
+        packed = _is_gzip(doc.content)
+        # Unpacked in transit (Content-Encoding: gzip): Content-Length still counts the packed bytes.
+        sent = len(doc.content) if packed else doc.headers.get("content-length") or ""
+        if res.size is not None and str(sent).isdigit() and int(sent) != res.size:
+            ctx.warn(f"customs file {res.name}: {sent} bytes downloaded, data.gov.ua lists {res.size} "
                      "(incomplete download or file replaced meanwhile); asked again at the next run")
             return False
-        if res.md5 and hashlib.md5(doc.content).hexdigest() != res.md5:
+        if packed and res.md5 and hashlib.md5(doc.content).hexdigest() != res.md5:
             # Seen live: the 2023 files' listed hashes match neither the .gz nor the CSV (sizes do). The
             # gzip CRC-32 and length, checked on decompression, still guard against a corrupt download.
-            _warn_once(ctx, state, f"md5:{res.resource_id}:{res.md5}",
-                       f"customs file {res.name}: the MD5 data.gov.ua lists does not match the file (its size does); "
-                       "the file's own gzip checksum is relied on")
+            ctx.warn_once(state, f"md5:{res.resource_id}:{res.md5}",
+                          f"customs file {res.name}: the MD5 data.gov.ua lists does not match the file (its size does); "
+                          "the file's own gzip checksum is relied on")
         parsed = parse_ua_month(doc.content, res.month)
         for p in parsed.problems:
             ctx.warn(p)
@@ -549,10 +677,10 @@ class UaCustomsHoneyExportsCollector(Collector):
                 not_allocated.append({"partner": r.partner, "usd": round(r.export_usd, 2),
                                       "kg": None if r.kg is None else round(r.kg, 3), "why": how})
                 if how != "unspecified":
-                    _warn_once(ctx, state, f"partner:{r.partner}:{how}",
-                               f"customs partner {r.partner!r}: "
-                               f"{'its name points to another country' if how == 'conflict' else 'no ISO3 mapping'}; "
-                               "kept in the total only")
+                    ctx.warn_once(state, f"partner:{r.partner}:{how}",
+                                  f"customs partner {r.partner!r}: "
+                                  f"{'its name points to another country' if how == 'conflict' else 'no ISO3 mapping'}; "
+                                  "kept in the total only")
                 continue
             aggs.setdefault(iso, _UaAgg(iso)).add(r)
         present: set[str] = set()
@@ -878,9 +1006,11 @@ class MxInegiHoneyExportsCollector(Collector):
     category = "trade"
     country_iso3 = "MEX"
     language = "es"
-    expected_update = "Mensile, circa sei settimane dopo il mese; i dati dell'anno in corso sono rivisti ogni mese"
-    expected_update_en = "Monthly, about six weeks after the month; the running year's data are revised every month"
-    expected_max_age_days = 75
+    expected_update = "Mensile, circa due mesi dopo il mese; i dati dell'anno in corso sono rivisti ogni mese"
+    expected_update_en = "Monthly, about two months after the month; the running year's data are revised every month"
+    # The cube gives no date, so the age runs from the end of its newest month: on 23 Dec 2026 that
+    # was still September (84 days), and the next month takes its place about 100 days after its end.
+    expected_max_age_days = 105
     terms_note = ("Fonte: INEGI, Balanza Comercial de Mercancías de México (SAT, SE, Banxico, INEGI; Información de "
                   "Interés Nacional), consulta interattiva per fracción arancelaria (Términos de libre uso de la "
                   "información del INEGI: citare INEGI). FOB value in USD and quantity in kg by last known destination, "
@@ -891,23 +1021,23 @@ class MxInegiHoneyExportsCollector(Collector):
     schedule = {"trigger": "cron", "day": "5-25", "day_of_week": "mon-fri", "hour": 16, "minute": 43}
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         start = ctx.fetch(INEGI_START_URL, title="INEGI BCMM monthly cube (period and status)")
         cube = parse_inegi_start(start.content)
         if not cube.status_text:
-            _warn_once(ctx, state, "no_status_note", "INEGI cube page has no 'Cifras ajustadas ...' note: every month "
-                       "is stored as provisional until it is back")
+            ctx.warn_once(state, "no_status_note", "INEGI cube page has no 'Cifras ajustadas ...' note: every month "
+                          "is stored as provisional until it is back")
         years = self._years_to_pull(ctx, state, cube)
         for y in years:
             if self._pull_year(ctx, state, cube, y):
                 state.setdefault("years", {})[str(y)] = {"sig": cube.signature, "parser": MX_PARSER_VERSION}
-            _save_state(ctx, state)
+            ctx.save_state(state)
             ctx.checkpoint()
         state.update({"cube": cube.signature, "latest": month_label(cube.last),
                       "checked_at": utcnow().isoformat(timespec="seconds")})
         if not years:
             log.info("[%s] INEGI cube unchanged (%s); nothing to pull", self.key, month_label(cube.last))
-        _save_state(ctx, state)
+        ctx.save_state(state)
 
     @staticmethod
     def _years_to_pull(ctx: CollectContext, state: dict, cube: InegiCube) -> list[int]:
@@ -917,7 +1047,7 @@ class MxInegiHoneyExportsCollector(Collector):
         lo = max(cube.first[0], cube.last[0] - MX_BACKFILL_YEARS)
         window = list(range(lo, cube.last[0] + 1))
         done = state.get("years") or {}
-        if ctx.force or not _has_rows(ctx):
+        if ctx.force or not ctx.has_rows(TradeFlowObservation):
             return sorted(window, reverse=True)
         old = str(state.get("cube") or "")
         adjusted_moved = old.split("|")[5:] != cube.signature.split("|")[5:]
@@ -1040,8 +1170,8 @@ class MxInegiHoneyExportsCollector(Collector):
                 not_allocated.append({"name": r.partner, "usd": r.value, "kg": r.qty, "why": how})
                 if how != "aggregate":
                     unsure = True
-                    _warn_once(ctx, state, f"partner:{r.partner}", f"INEGI destination {r.partner!r} has no ISO3 "
-                               "mapping; kept in the total only until trade_origins is checked")
+                    ctx.warn_once(state, f"partner:{r.partner}", f"INEGI destination {r.partner!r} has no ISO3 "
+                                  "mapping; kept in the total only until trade_origins is checked")
                 continue
             aggs.setdefault(iso, []).append(r)
         for iso in sorted(aggs):

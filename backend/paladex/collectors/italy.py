@@ -9,8 +9,8 @@
   "rilevazione mensile" bulletins (stored as Reports, with the market paragraphs as narrative;
   EUR/kg ranges are extracted only when unambiguous and stored as *provisional*), plus the
   wholesale price table by variety of the newest Annual Report PDF.
-* ``cciaa_siena_miele``  Camera di Commercio di Arezzo-Siena weekly price list (PDF, newest
-  list of the newest yearly archive page): honey lines only.
+* ``cciaa_siena_miele``  Camera di Commercio di Arezzo-Siena weekly price list (PDF): honey
+  lines only, of the newest list and of the weeks not on file yet (this year's and last year's).
 
 Source research: docs/research/italy.json. The module was first written while none of these
 hosts could be reached, from documentation and search snippets; on 4 Nov 2026 every parser
@@ -75,10 +75,12 @@ from itertools import pairwise
 from urllib.parse import unquote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
-from sqlalchemy import select
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
 
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, Variety
-from ..models import AppSetting, PriceObservation, RawDocument
+from ..models import PriceObservation, RawDocument, Source
+from ..pages_first import step_by_step
 from ..reference.countries import lookup_iso3
 from ..reference.varieties import normalize_variety
 from ..services.ingest import KG_PER_UNIT
@@ -291,8 +293,14 @@ def _vat_words(flag: bool | None) -> str:
 
 
 def _terms(*parts: str | None) -> str | None:
+    """How a price is sold, in words that stay the same from one list to the next: they are part of what
+    makes a price series, so a list's own number, date or year never goes in here (it goes in `extra`)."""
     s = "; ".join(p for p in parts if p)
     return s[:200] or None
+
+
+# "Prezzi all'ingrosso rilevati nel 2025 per i principali mieli convenzionali in fusti da 300 kg..."
+_YEAR_OF_TABLE_RE = re.compile(r"\s+nel(?:l'anno)?\s+20\d\d\b")
 
 
 # One stable wording per packaging class for Cuneo, so the same product stays ONE series over the
@@ -490,7 +498,7 @@ def _pdf_lines(content: bytes) -> list[list[str]]:
     """Text lines per page (cleaned, empty lines dropped)."""
     with _open_pdf(content) as pdf:
         pages = []
-        for page in pdf.pages:
+        for page in step_by_step(pdf.pages):
             text = page.extract_text() or ""
             pages.append([_clean(line) for line in text.splitlines() if _clean(line)])
     return pages
@@ -1018,7 +1026,7 @@ def parse_cuneo_averages_pdf(content: bytes, *, year: int | None = None) -> Cune
     plausibility window rejects values that would only make sense per quintal. Other hive
     products of the chapter (pollen) are left out."""
     with _open_pdf(content) as pdf:
-        full = "\n".join(page.extract_text() or "" for page in pdf.pages)
+        full = "\n".join(page.extract_text() or "" for page in step_by_step(pdf.pages))
         m = re.search(r"medi[ae]\D{0,40}?((?:19|20)\d{2})", full, re.I)
         pdf_year = int(m.group(1)) if m else None
         if year and pdf_year and pdf_year != year:
@@ -1033,7 +1041,7 @@ def parse_cuneo_averages_pdf(content: bytes, *, year: int | None = None) -> Cune
         result.basis_note = _basis_note(head, None)
         result.vat_included = _vat_flag(result.basis_note)
         header_found = False
-        for page in pdf.pages:
+        for page in step_by_step(pdf.pages):
             page_done = False
             for tbl in page.extract_tables() or []:
                 hdr = _find_month_header(tbl)
@@ -1159,12 +1167,12 @@ class CuneoHoneyCollector(Collector):
         if parsed.no_quote:
             log.info("Cuneo list %s: not quoted this month: %s", link.list_category, ", ".join(parsed.no_quote))
         # remembered so that an average published for the same item/month can be flagged
-        state = _get_state(ctx.session, self.key)
+        state = ctx.load_state()
         not_quoted = dict(state.get("not_quoted") or {})
         not_quoted[f"{parsed.period_year}-{parsed.period_month:02d}"] = sorted(
             {_slug(split_cuneo_label(label)[0]) for label in parsed.no_quote})
         state["not_quoted"] = not_quoted
-        _set_state(ctx.session, self.key, state)
+        ctx.save_state(state)
         if parsed.non_honey:
             log.info("Cuneo list %s: other hive products left out: %s", link.list_category, ", ".join(parsed.non_honey))
         if not parsed.rows:
@@ -1207,7 +1215,7 @@ class CuneoHoneyCollector(Collector):
         first fetch on or after it re-reads the PDF, which publishes it."""
         today = _today()
         this_year = today.year
-        state = _get_state(ctx.session, self.key)
+        state = ctx.load_state()
         checked: dict[str, str] = dict(state.get("averages_checked") or {})
         attempted, failed, have_any = 0, 0, False
         for year in range(this_year - CUNEO_BACKFILL_YEARS, this_year):
@@ -1228,7 +1236,7 @@ class CuneoHoneyCollector(Collector):
             have_any = True
             checked[str(year)] = today.isoformat()
             state["averages_checked"] = checked
-            _set_state(ctx.session, self.key, state)
+            ctx.save_state(state)
             final = _averages_final(checked[str(year)], year)
             if doc.unchanged and not ctx.force and (was_final or not final):
                 continue
@@ -1245,7 +1253,7 @@ class CuneoHoneyCollector(Collector):
             ctx.warn(f"Cuneo: no yearly averages PDF could be downloaded ({CUNEO_AVERAGES_URL})")
 
     def _store_averages(self, ctx: CollectContext, parsed: CuneoAverages, year: int, doc, *, final: bool = True) -> None:
-        not_quoted: dict[str, list[str]] = _get_state(ctx.session, self.key).get("not_quoted") or {}
+        not_quoted: dict[str, list[str]] = ctx.load_state().get("not_quoted") or {}
         delivery = _delivery_words(parsed.basis_note)
         vat_flag = parsed.vat_included if parsed.basis_note else None
         for r in parsed.rows:
@@ -1310,22 +1318,6 @@ def _averages_final(last_fetched: str | None, year: int) -> bool:
     date, so the copy held is the final one."""
     fetched = parse_date(last_fetched)
     return fetched is not None and fetched >= date(year + 1, CUNEO_AVERAGES_SETTLE_MONTH, 1)
-
-
-def _get_state(session, key: str) -> dict:
-    """Per-collector bookkeeping (not observations), same convention as the other collectors."""
-    row = session.get(AppSetting, f"collector_state:{key}")
-    return dict(row.value) if row is not None and isinstance(row.value, dict) else {}
-
-
-def _set_state(session, key: str, value: dict) -> None:
-    full_key = f"collector_state:{key}"
-    value = json.loads(json.dumps(value))       # a fresh object, so the JSON column sees the change
-    row = session.get(AppSetting, full_key)
-    if row is None:
-        session.add(AppSetting(key=full_key, value=value))
-    else:
-        row.value = value
 
 
 def _series_exists(ctx: CollectContext, series_key: str) -> bool:
@@ -2390,7 +2382,7 @@ class OnmInformamieleCollector(Collector):
                           variety=r["variety"], variety_raw=r["label"][:200], organic=r["organic"],
                           price_value=r["value"], price_low=r["low"], price_high=r["high"],
                           origin_iso3=MARKET_ISO3, origin_label="Italia",
-                          terms=_terms(caption),
+                          terms=_terms(_YEAR_OF_TABLE_RE.sub("", caption)),        # the caption as printed: in `extra`
                           notes=tables.variety_note,
                           extra={"table": caption, "table_note": tables.variety_note, "statistic": "annual",
                                  "value_column": "Medio", "change_vs_prev_year_pct": r["change_pct"],
@@ -2405,7 +2397,7 @@ class OnmInformamieleCollector(Collector):
                           variety=import_variety, variety_raw=None, organic=False,
                           price_value=r["value"], price_low=r["low"], price_high=r["high"],
                           origin_iso3=r["origin_iso3"], origin_label=r["label"][:120],
-                          terms=_terms(tables.import_caption),
+                          terms=_terms(_YEAR_OF_TABLE_RE.sub("", tables.import_caption or "")),
                           extra={"table": tables.import_caption, "statistic": "annual", "channel": "import",
                                  "change_vs_prev_year_pct": r["change_pct"]},
                           **common)
@@ -2423,6 +2415,7 @@ SIENA_BASE = "https://www.as.camcom.it"
 SIENA_INDEX_URL = SIENA_BASE + "/pubblicazioni-e-listini-prezzi/prezzi"
 SIENA_ARCHIVE_URL = SIENA_BASE + "/listini-settimanali-provincia-siena-anno-{year}"
 SIENA_STALE_DAYS = 35          # newest list older than this -> warning (weekly list, Wednesdays)
+SIENA_OLDER_PER_RUN = 12       # lists of the weeks not on file yet, read at each run (half a MB each)
 _SIENA_FILE_RE = re.compile(r"n[\s._°º]*(\d{1,3})[\s._-]*del[\s._-]*(\d{1,2})[\s._-](\d{1,2})[\s._-](\d{4})", re.I)
 _SIENA_ARCHIVE_RE = re.compile(r"listin\w*-(?:settimanal\w*-provincia-siena|prezzi(?:-provincia-siena)?)-anno-(\d{4})", re.I)
 _SIENA_ARCHIVE_TEXT_RE = re.compile(r"listin\w*\s+settimanal\w*\s+(?:provincia|sede)\s+di\s+siena\s+anno\s+(\d{4})", re.I)
@@ -2497,6 +2490,11 @@ def siena_archive_years(content, base_url: str = SIENA_INDEX_URL) -> dict[int, s
         if m:
             out.setdefault(int(m.group(1)), url)
     return out
+
+
+def _week_label(d: date) -> str:
+    iso = d.isocalendar()
+    return f"{iso.year}-W{iso.week:02d}"
 
 
 def _price_type_from_wording(text: str | None) -> tuple[PriceType | None, str | None]:
@@ -2618,11 +2616,47 @@ class SienaHoneyCollector(Collector):
     schedule = {"trigger": "cron", "day_of_week": "thu", "hour": 9, "minute": 5}
 
     def collect(self, ctx: CollectContext) -> None:
-        link = self._discover(ctx)[0]
-        doc = ctx.fetch(link.url, title=link.title, published_at=link.list_date)
-        if doc.unchanged and not ctx.force:
-            return
-        parsed = parse_siena_pdf(doc.content)           # SchemaDrift -> run fails loudly
+        newest, *older = self._discover(ctx)
+        if (_today() - newest.list_date).days > SIENA_STALE_DAYS:
+            ctx.warn(f"Siena: the newest weekly list found is n. {newest.number} del {newest.list_date:%d.%m.%Y}, "
+                     f"older than {SIENA_STALE_DAYS} days")
+        doc = ctx.fetch(newest.url, title=newest.title, published_at=newest.list_date)
+        if not doc.unchanged or ctx.force:
+            self._store(ctx, newest, doc)               # SchemaDrift -> run fails loudly
+        ctx.checkpoint()
+        self._read_missing(ctx, older)
+
+    def _read_missing(self, ctx: CollectContext, older: list[SienaLink]) -> None:
+        """The lists of the weeks when no computer was on (this year and last year), newest first, a
+        few at each run."""
+        held = set(ctx.session.scalars(select(PriceObservation.period_label)
+                                       .where(PriceObservation.source_id == ctx.source.id)))
+        state = ctx.load_state()
+        no_prices = state.setdefault("no_prices", [])       # lists read that say nothing about their week
+        missing: dict[str, SienaLink] = {}
+        for link in older:
+            week = _week_label(link.list_date)
+            if link.list_date.year >= _today().year - 1 and week not in held and link.url not in no_prices:
+                missing.setdefault(week, link)
+        for week, link in list(missing.items())[:SIENA_OLDER_PER_RUN]:
+            try:
+                stored = self._store(ctx, link, ctx.fetch(link.url, title=link.title, published_at=link.list_date))
+            except Offline:
+                raise
+            except SchemaDrift as exc:
+                ctx.warn(f"Siena list n. {link.number} del {link.list_date:%d.%m.%Y}: {exc}; not stored")
+                stored = None
+            except CollectorError as exc:                   # asked again at the next run
+                ctx.warn_once(state, link.url, f"Siena list n. {link.number} del {link.list_date:%d.%m.%Y}: {exc}")
+                continue
+            if stored != week:
+                no_prices.append(link.url)
+            ctx.checkpoint()
+        ctx.save_state(state)
+
+    def _store(self, ctx: CollectContext, link: SienaLink, doc: FetchResult) -> str | None:
+        """Store the honey prices of one weekly list; returns the week they are for, None without prices."""
+        parsed = parse_siena_pdf(doc.content)
         for p in parsed.problems:
             ctx.warn(p)
         list_date = parsed.list_date or link.list_date
@@ -2630,15 +2664,10 @@ class SienaHoneyCollector(Collector):
             ctx.warn(f"Siena list {link.url}: date in the PDF ({parsed.list_date}) differs from the file name "
                      f"({link.list_date}); the PDF date is used")
         number = parsed.number or link.number
-        if (_today() - list_date).days > SIENA_STALE_DAYS:
-            ctx.warn(f"Siena: the newest weekly list found is n. {number} del {list_date:%d.%m.%Y}, "
-                     f"older than {SIENA_STALE_DAYS} days")
         if not parsed.rows:
             ctx.warn(f"Siena list n. {number} del {list_date:%d.%m.%Y}: no honey line found")
-            return
         start = list_date - timedelta(days=list_date.weekday())
-        iso = list_date.isocalendar()
-        label = f"{iso.year}-W{iso.week:02d}"
+        label = _week_label(list_date)
         for r in parsed.rows:
             ctx.add_price(
                 series_key=f"siena|{_slug(r['label'])}|{label}",
@@ -2649,8 +2678,9 @@ class SienaHoneyCollector(Collector):
                 period_start=start, period_end=start + timedelta(days=6), period_label=label, frequency="W",
                 market_iso3=MARKET_ISO3, market_location="Siena",
                 origin_iso3=MARKET_ISO3, origin_label="Italia",
-                terms=_terms(f"listino settimanale n. {number} del {list_date:%d.%m.%Y}", r["price_type_words"],
-                             "confezione non indicata", _vat_words(r["vat_included"])),
+                # the number and date of the list are in `extra`: here they would make every week a series of its own
+                terms=_terms("listino settimanale", r["price_type_words"], "confezione non indicata",
+                             _vat_words(r["vat_included"])),
                 published_at=list_date, source_url=doc.url, raw_document_id=doc.raw_document_id,
                 data_status=DataStatus.PUBLISHED,
                 extra={"list_number": number, "list_date": list_date.isoformat(), "section": r["section"],
@@ -2658,12 +2688,13 @@ class SienaHoneyCollector(Collector):
                        "packaging_code": "non_specificato", "vat_included": r["vat_included"],
                        "vat_basis": r["vat_basis"], "change_eur": r["change"], "channel": "chamber_local"},
             )
+        return label if parsed.rows else None
 
     def _discover(self, ctx: CollectContext) -> list[SienaLink]:
-        """Newest weekly list: from the newest yearly archive page linked by the prices page
-        ('Listini settimanali provincia di Siena anno 2026'), falling back to the previous year
-        (early January) and to the URL pattern of the 2026 page. PDF links on the prices page
-        itself belong to 2019-2020 and are used only when no archive page has any."""
+        """The weekly lists of this year and of last year, newest first: from the yearly archive pages
+        linked by the prices page ('Listini settimanali provincia di Siena anno 2026'), or the URL
+        pattern of the 2026 page. PDF links on the prices page itself belong to 2019-2020 and are
+        used only when no archive page has any."""
         errors: list[str] = []
         index_links: list[SienaLink] = []
         years: dict[int, str] = {}
@@ -2683,19 +2714,20 @@ class SienaHoneyCollector(Collector):
                 candidates.append(url)
         if years and max(years) > this_year:              # clock behind the site: trust the site
             candidates.insert(0, years[max(years)])
-        links: list[SienaLink] = []
+        found: dict[str, SienaLink] = {}
         for url in candidates:
             try:
                 page = ctx.fetch(url, store=False)
-                links, _ = find_siena_pdfs(page.content, page.url)
             except Offline:
                 raise
             except CollectorError as exc:
                 errors.append(f"{url}: {exc}")
                 continue
-            if links:
-                break
-            errors.append(f"{url}: no list PDF link")
+            links, _ = find_siena_pdfs(page.content, page.url)
+            if not links:
+                errors.append(f"{url}: no list PDF link")
+            found.update({link.url: link for link in links})
+        links = sorted(found.values(), key=lambda link: (link.list_date, link.number or 0), reverse=True)
         if not links and index_links:
             ctx.warn("Siena: no yearly archive page with weekly lists was found; using the PDF links of the "
                      f"prices page (newest: {index_links[0].list_date:%d.%m.%Y}) - " + "; ".join(errors))
@@ -2704,3 +2736,20 @@ class SienaHoneyCollector(Collector):
             raise SchemaDrift("Siena: no weekly price-list PDF link (listino_prezzi_n_..._del_....pdf) found ("
                               + ("; ".join(errors) or "pages fetched but no matching links") + ")")
         return links
+
+
+def stored_terms_without_period(session: Session) -> None:
+    """At start-up. Until 23 December 2026 the terms of two sources named the list ("listino settimanale
+    n. 51 del 23.12.2026; prezzi all'ingrosso; ...") or the year ("rilevati nel 2025"): every week, or
+    year, was a price series of its own, never compared with the others. The prices stored then get
+    the words written since (see `_terms`)."""
+    P = PriceObservation
+    for key, old, words in (
+        (SienaHoneyCollector.key, P.terms.like("listino settimanale n. %;%"),
+         "listino settimanale" + func.substr(P.terms, func.instr(P.terms, ";"))),
+        (OnmInformamieleCollector.key, P.terms.contains(" nel " + P.period_label),
+         func.replace(P.terms, " nel " + P.period_label, "")),
+    ):
+        source = select(Source.id).where(Source.key == key).scalar_subquery()
+        session.execute(update(P).where(P.source_id == source, old).values(terms=words)
+                        .execution_options(synchronize_session=False))

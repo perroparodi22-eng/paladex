@@ -179,10 +179,11 @@ test('the editor only offers combinations that have data', () => {
 test('suggested names and bilingual error messages', () => {
   const fns = { t: (k: string) => alerts.it[k.replace('alerts.', '') as keyof typeof alerts.it] ?? k,
     country: (c: string) => ({ ARG: 'Argentina', EU27: 'Unione Europea' } as Record<string, string>)[c] ?? c,
-    variety: (v: string) => (v === 'polyflora' ? 'Millefiori' : v), lang: 'it' as const }
+    variety: (v: string) => (v === 'polyflora' ? 'Millefiori' : v), issuer: (c: string) => (c === 'EU' ? 'UE' : c), lang: 'it' as const }
   assert.equal(suggestName('price_change', { origin: 'ARG', variety: 'polyflora', threshold_pct: 5, direction: 'up' }, fns), 'Argentina millefiori +5%')
   assert.equal(suggestName('trade_change', { reporter: 'EU27', partner: 'ARG', flow: 'import', threshold_pct: 20, direction: 'any' }, fns),
     'Importazioni Unione Europea · Argentina ±20%')
+  assert.equal(suggestName('regulation', { jurisdictions: ['EU'] }, fns), `${alerts.it['tpl.regulation.title']} (UE)`)
   const err = new ApiError(422, 'Tipo di prezzo non valido / Invalid price type')
   assert.equal(errorText(err, 'it'), 'Tipo di prezzo non valido')
   assert.equal(errorText(err, 'en'), 'Invalid price type')

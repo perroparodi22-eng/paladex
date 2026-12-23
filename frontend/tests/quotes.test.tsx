@@ -224,7 +224,8 @@ test('Q5 an exhausted quota is shown unusable and only the full duty is priced',
     scenarios: [
       scenario({ key: 'trq_in:3', kind: 'trq_in', role: 'in_quota', available: false, unavailable_reason: 'exhausted',
         measure: measure({ origin_iso3: 'UKR', scope: 'origin', measure_type: 'trq_in', ad_valorem_pct: 0, duty_text: '0.00 %',
-          quota: { ...QUOTA, order_number: '096701', balance_kg: 0, status: 'exhausted', fill_pct: 100 } }),
+          quota: { ...QUOTA, order_number: '096701', balance_kg: 0, status: 'exhausted', fill_pct: 100,
+            next_period: { valid_from: '2027-01-01', valid_to: '2027-12-31', volume_kg: 35_000_000, duty_text: '0.00 %' } } }),
         duty: amt(0, 0), total: totals(2.35, 2.63) }),
       scenario({ key: 'mfn:2', kind: 'mfn', role: 'out_of_quota', total: totals(2.7566, 3.0855) }),
     ],
@@ -233,6 +234,7 @@ test('Q5 an exhausted quota is shown unusable and only the full duty is priced',
     flags: [{ code: 'quota_unavailable', kind: 'warning', params: { reason: 'exhausted', order: '096701' } }],
   })
   const body = text(render(<LandedSummary landed={exhausted} />))
+  assert.match(body, /Non utilizzabile oggi: si applica l'altra ipotesi\. Prossimo contingente, 01 gen 2027 – 31 dic 2027: 35\.000 t, dazio 0 %/)
   assert.match(body, /Contingente esaurito/)
   assert.match(body, /Non utilizzabile oggi/)
   assert.match(body, /Contingente esaurito \(096701\): si applica il dazio fuori contingente/)

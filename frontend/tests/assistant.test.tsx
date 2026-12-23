@@ -58,8 +58,7 @@ function plainAnswer(o: Partial<Answer> = {}): Answer {
     facts: [fact({}), eu, news, old],
     notes: ['Nessuna notizia su Argentina negli ultimi 30 giorni nel database.'], warnings: [], is_demo: false,
     insufficient: false, insufficient_note: null, checks: null,
-    how_to_enable: { file: '.env', lines: ['PALADEX_LLM_PROVIDER=anthropic', 'PALADEX_ANTHROPIC_API_KEY=…'], alternative: [],
-      text: 'Per attivare l\'analisi IA, aggiungere al file .env …' },
+    how_to_enable: { lines: ['PALADEX_LLM_PROVIDER=anthropic', 'PALADEX_ANTHROPIC_API_KEY=…'], text: 'Aggiungere queste righe al file .env:' },
     private_data_used: false, sent_private_to_ai: false, ...o,
   }
 }
@@ -94,7 +93,7 @@ test('retrieval-only answer: sections, badges, citation chips that open the sour
   assert.match(body, /Provvisorio/, 'a provisional figure is tagged inside the verified section')
   assert.doesNotMatch(html, /bg-\[#EEEAF6\]/, 'no AI badge on an answer without AI')
   assert.doesNotMatch(body, /Testo IA|Risposta scritta dall'IA|Analisi \(IA\)/)
-  assert.match(body, /Analisi IA non attiva\. Per attivare l'analisi IA, aggiungere al file \.env/)
+  assert.match(body, /Analisi IA non attiva\. Per attivarla, scegliere il servizio .* vale subito, senza riavviare\./)
   assert.match(body, /Nessuna notizia su Argentina negli ultimi 30 giorni/)
   // chip [1] opens the original document and names source, date and period
   const links = hrefs(html)
@@ -140,8 +139,8 @@ test('suggested questions in Italian and English', () => {
 const status: AssistantStatus = {
   llm_enabled: false, provider: null, model: null, provider_configured: false, key_missing: false,
   how_to_enable: {
-    it: { file: '.env', lines: ['PALADEX_LLM_PROVIDER=anthropic', 'PALADEX_ANTHROPIC_API_KEY=…'], alternative: [], text: 'Per attivare l\'analisi IA…' },
-    en: { file: '.env', lines: ['PALADEX_LLM_PROVIDER=anthropic', 'PALADEX_ANTHROPIC_API_KEY=…'], alternative: [], text: 'To enable AI analysis…' },
+    it: { lines: ['PALADEX_LLM_PROVIDER=anthropic', 'PALADEX_ANTHROPIC_API_KEY=…'], text: 'Aggiungere queste righe al file .env:' },
+    en: { lines: ['PALADEX_LLM_PROVIDER=anthropic', 'PALADEX_ANTHROPIC_API_KEY=…'], text: 'Add these lines to the .env file:' },
   },
   briefing: { date: '2026-11-04', schedule: '07:00', items: [] }, history_count: 0, quotes_count: 0,
   limits: { max_facts: 36, news_days: 30, question_max_chars: 1000 },

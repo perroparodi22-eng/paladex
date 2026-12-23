@@ -151,6 +151,9 @@ _COUNTRIES: list[tuple[str, str, int, int | None, str, str, str, float, float]] 
     ("ZWE", "ZW", 716, 181, "Zimbabwe", "Zimbabwe", "Africa", -19.0, 29.2),
     ("MDG", "MG", 450, 129, "Madagascar", "Madagascar", "Africa", -18.8, 46.9),
     ("NCL", "NC", 540, 153, "New Caledonia", "Nuova Caledonia", "Oceania", -20.9, 165.6),
+    # Not in ISO 3166-1: the codes are those of the sources that report it (XK in the EU's and HMRC's
+    # files, 412 in UN Comtrade's, XKX for the ISO3).
+    ("XKX", "XK", 412, None, "Kosovo", "Kosovo", "Europe", 42.6, 20.9),
 ]
 
 PRIORITY_ISO3: list[str] = [
@@ -160,6 +163,11 @@ PRIORITY_ISO3: list[str] = [
 
 # UN Comtrade reporter codes that differ from ISO numeric.
 COMTRADE_CODE_OVERRIDES: dict[int, str] = {842: "USA", 251: "FRA", 699: "IND", 757: "CHE", 579: "NOR", 490: "TWN"}
+
+EU_MEMBERS = frozenset({
+    "AUT", "BEL", "BGR", "HRV", "CYP", "CZE", "DNK", "EST", "FIN", "FRA", "DEU", "GRC", "HUN", "IRL",
+    "ITA", "LVA", "LTU", "LUX", "MLT", "NLD", "POL", "PRT", "ROU", "SVK", "SVN", "ESP", "SWE",
+})
 
 # Pseudo-codes for aggregates
 AGGREGATES: dict[str, dict[str, str]] = {
@@ -389,3 +397,60 @@ COUNTRY_KEYWORDS: dict[str, list[str]] = {
     "THA": ["thailand", "thai"],
     "RUS": ["russia", "russian"],
 }
+
+# How people name a country besides its name: "miele turco", "Dutch honey", "Inghilterra". Lower case, without
+# accents. For questions and searches only: in headlines several are surnames (Greco, Russo) or other words.
+_COUNTRY_FORMS: dict[str, str] = {
+    "AFG": "afgan[oaie]|afghan", "AGO": "angolan[oaie]?", "ALB": "albanes[ei]|albanian",
+    "ARE": "emiratin[oaie]|emirati", "ARG": "argentin[oaie]|argentinian", "ARM": "armen[oaie]|armenian",
+    "AUS": "australian[oaie]?", "AUT": "austriac(?:o|a|i|he)|austrian", "AZE": "azer[oaie]|azerbaijani",
+    "BEL": "belg(?:a|i|he)|belgian", "BGD": "bengales[ei]|bangladeshi", "BGR": "bulgar[oaie]|bulgarian",
+    "BIH": "bosniac(?:o|a|i|he)|bosnian", "BLR": "bieloruss[oaie]|belarusian", "BOL": "bolivian[oaie]?",
+    "BRA": "brasilian[oaie]|brazilian", "CAF": "centrafrican[oaie]", "CAN": "canades[ei]|canadian",
+    "CHE": "svizzer[oaie]|swiss", "CHL": "cilen[oaie]|chilean", "CHN": "cines[ei]|chinese",
+    "CMR": "camerunes[ei]|cameroonian", "COL": "colombian[oaie]?", "CRI": "costarican[oaie]|costa rican",
+    "CUB": "cuban[oaie]?", "CYP": "cipriot[aie]|cypriot", "CZE": "cec(?:o|a|hi|he)|czech",
+    "DEU": "tedesc(?:o|a|hi|he)|german", "DNK": "danes[ei]|danish", "DOM": "dominican[oaie]?",
+    "DZA": "algerin[oaie]|algerian", "ECU": "ecuadorian[oaie]?|ecuadoregn[oaie]", "EGY": "egizian[oaie]|egyptian",
+    "ESP": "spagnol[oaie]|spanish", "EST": "eston[ei]|estonian", "ETH": "etiop[ei]|etiopic(?:o|a|i|he)|ethiopian",
+    "FIN": "finlandes[ei]|finnish", "FRA": "frances[ei]|french",
+    "GBR": "uk|britannic(?:o|a|i|he)|british|ingles[ei]|english|inghilterra|england|gran bretagna|scozia|scotland|scozzes[ei]|scottish",
+    "GEO": "georgian[oaie]?", "GHA": "ghanes[ei]|ghanaian", "GRC": "grec(?:o|a|i|he)|greek",
+    "GTM": "guatemaltec(?:o|a|hi|he)|guatemalan", "HND": "honduregn[oaie]|honduran", "HRV": "croat[oaie]?|croatian",
+    "HUN": "ungheres[ei]|hungarian", "IDN": "indonesian[oaie]?", "IND": "indian[oie]?", "IRL": "irlandes[ei]|irish",
+    "IRN": "iranian[oaie]?", "IRQ": "irachen[oaie]|iraqi", "ISR": "israelian[oaie]|israeli",
+    "ITA": "italian[oaie]?", "JOR": "giordan[oaie]|jordanian", "JPN": "giappones[ei]|japanese",
+    "KAZ": "kaza(?:k|kh)(?:o|a|i|hi|he)?", "KEN": "keniot[aie]|kenian[oaie]|kenyan", "KGZ": "kirghi[sz][oaie]|kyrgyz",
+    "KHM": "cambogian[oaie]|cambodian", "KOR": "(?:sud)?corean[oaie]|(?<!north )korean", "LAO": "laotian[oaie]?",
+    "LBN": "libanes[ei]|lebanese", "LKA": "cingales[ei]|sri lankan", "LTU": "lituan[oaie]|lithuanian",
+    "LUX": "lussemburghes[ei]|luxembourgish", "LVA": "letton[ei]|latvian", "MAR": "marocchin[oaie]|moroccan",
+    "MDA": "moldav[oaie]|moldov[ae]n|moldavian", "MDG": "malgasc(?:io|ia|i|e)|malagasy", "MEX": "messican[oaie]|mexican",
+    "MKD": "macedon[ei]|macedonian", "MLI": "malian[oaie]?", "MLT": "maltes[ei]|maltese",
+    "MMR": "birman[oaie]|birmania|burmese|burma", "MNE": "montenegrin[oaie]?", "MNG": "mongol[oaie]|mongolian",
+    "MOZ": "mozambican[oaie]?", "MYS": "males[ei]|malaysian[oaie]?", "NGA": "nigerian[oaie]?",
+    "NIC": "nicaraguens[ei]|nicaraguan", "NLD": "olandes[ei]|dutch", "NOR": "norveges[ei]|norwegian",
+    "NPL": "nepales[ei]|nepalese|nepali", "NZL": "neozelandes[ei]", "PAK": "pakistan[oaie]", "PAN": "panamens[ei]|panamanian",
+    "PER": "peruvian[oaie]?", "PHL": "filippin[oai]|filipino|philippine", "POL": "polacc(?:o|a|hi|he)|polish",
+    "PRT": "portoghes[ei]|portuguese", "PRY": "paragua[iy]an[oaie]?", "ROU": "rumen[oaie]|romanian",
+    "RUS": "russ[oaie]|russian", "RWA": "ruandes[ei]|rwandan", "SAU": "saudit[aie]|saudi", "SDN": "sudanes[ei]|sudanese",
+    "SEN": "senegales[ei]|senegalese", "SLV": "salvadoregn[oaie]|salvadoran", "SRB": "serb[oaie]|serbian",
+    "SVK": "slovacc(?:o|a|hi|he)|slovak", "SVN": "sloven[oaie]|slovenian", "SWE": "svedes[ei]|swedish",
+    "SYR": "sirian[oaie]|syrian", "TCD": "ciadian[oaie]|chadian", "THA": "t(?:h)?ailandes[ei]|thai",
+    "TUN": "tunisin[oaie]|tunisian", "TUR": "turc(?:o|a|hi|he)|turkish", "TWN": "taiwanes[ei]|taiwanese",
+    "TZA": "tanzanian[oaie]?", "UGA": "ugandes[ei]|ugandan", "UKR": "ucrain[oaie]|ukrainian",
+    "URY": "urugua[iy]an[oaie]?", "UZB": "uzbek[oaie]?|uzbechi|uzbeche",
+    # "usa" is also an Italian verb: "chi usa...", "il paese che usa piu' miele"
+    "USA": "(?<!south )(?<!latin )(?<!central )american[oaie]?s?|statunitens[ei]"
+           "|(?<!si )(?<!ci )(?<!ne )(?<!chi )(?<!che )(?<!non )(?<!paese )usa(?! (?:il|lo|la|le|i|gli|l|un|una|piu|meno|molto)\\b)",
+    "VEN": "venezuelan[oaie]?", "VNM": "vietnamit[aie]|vietnamese", "XKX": "kosovar[oaie]?",
+    "YEM": "yemenit[aie]|yemeni", "ZAF": "sudafrican[oaie]|south african", "ZMB": "zambian[oaie]?",
+    "ZWE": "zimbabw(?:ian[oaie]|ean)",
+}
+_COUNTRY_FORM_RX = {iso3: re.compile(rf"\b(?:{p})\b") for iso3, p in _COUNTRY_FORMS.items()}
+
+
+def countries_by_form(text: str) -> list[str]:
+    """ISO3 codes of the countries `text` names with an adjective or an everyday name, in order of mention."""
+    t = _norm(text)
+    at = {iso3: m.start() for iso3, rx in _COUNTRY_FORM_RX.items() if (m := rx.search(t))}
+    return sorted(at, key=at.__getitem__)

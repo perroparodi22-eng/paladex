@@ -74,9 +74,10 @@ from ..models import (
     TradeFlowObservation,
     utcnow,
 )
-from ..reference.countries import country_name, is_known_iso3, lookup_iso3
+from ..reference.countries import EU_MEMBERS, countries_by_form, country_name, is_known_iso3, lookup_iso3
+from ..reference.documents import doc_type_name, status_name
 from ..reference.varieties import LABELS as VARIETY_LABELS
-from ..reference.varieties import normalize_variety
+from ..reference.varieties import honey_name, normalize_variety
 from . import llm
 from .ai_enrich import _NUM, _readings
 from .corrections import briefs_by_id, row_correction
@@ -102,6 +103,7 @@ REPORT_TEXT_MAX_AGE_DAYS = 400 # an older report commentary is only mentioned, n
 NARRATIVE_CHARS = 1500         # report commentary given to the model
 NARRATIVE_SHOWN_CHARS = 600    # ... and shown on screen
 YTD_MIN_KG = 500_000           # 500 t: smaller flows swing too much to be ranked
+RANKED_COUNTRIES = 20          # the largest exporters (importers): whose trade rose or fell is said of these
 HISTORY_MAX = 40
 MAX_DROPPED_SHARE = 0.4        # more AI sentences than this failing the post-check -> answer rejected
 QUESTION_MAX_CHARS = 1000
@@ -114,10 +116,6 @@ FREQ_PRIORITY = {"M": 0, "A": 1, "Q": 1, "W": 2, "D": 2}
 STATUS_CAUTION = ("demo", "ai_assessment", "forecast", "estimate", "provisional", "user_entered", "published", "live")
 PSEUDO = {"WLD", "EU27", "EU28", "EXTRA_EU", "INTRA_EU"}
 GENERAL_ORIGINS = ("ERGA_OMNES", "ALL")
-EU27_MEMBERS = {
-    "AUT", "BEL", "BGR", "HRV", "CYP", "CZE", "DNK", "EST", "FIN", "FRA", "DEU", "GRC", "HUN", "IRL",
-    "ITA", "LVA", "LTU", "LUX", "MLT", "NLD", "POL", "PRT", "ROU", "SVK", "SVN", "ESP", "SWE",
-}
 # Origins Parodi Group buys from (purchase-cost questions, quota status).
 KEY_ORIGINS = ["ARG", "UKR", "CHN", "BRA", "VNM", "IND", "URY", "MEX", "SRB", "TUR"]
 COST_PRICE_TYPES = ("wholesale_bulk", "import_unit_value", "export_unit_value")
@@ -166,6 +164,7 @@ TOPIC_LABELS = {
     "news": {"it": "notizie", "en": "news"},
     "report": {"it": "report ufficiali", "en": "official reports"},
     "regulation": {"it": "normative", "en": "regulations"},
+    "food_safety": {"it": "allerte alimentari", "en": "food safety alerts"},
     "duties": {"it": "dazi e contingenti", "en": "duties and quotas"},
     "quotes": {"it": "offerte dei fornitori", "en": "supplier offers"},
     "costs": {"it": "costi di acquisto", "en": "purchase costs"},
@@ -186,23 +185,10 @@ COLOR_LABELS = {
     "dark": {"it": "scuro", "en": "dark"},
 }
 
-DOC_TYPE_LABELS = {
-    "regulation": {"it": "regolamento", "en": "regulation"},
-    "directive": {"it": "direttiva", "en": "directive"},
-    "proposal": {"it": "proposta", "en": "proposal"},
-    "antidumping": {"it": "antidumping", "en": "anti-dumping"},
-    "food_safety_notification": {"it": "allerta alimentare RASFF", "en": "RASFF food-safety notification"},
-    "residue_alert": {"it": "lista residui", "en": "residue list"},
-    "export_rule": {"it": "norma sull'export", "en": "export rule"},
-    "notice": {"it": "avviso ufficiale", "en": "official notice"},
-    "price_floor": {"it": "prezzo minimo all'export", "en": "minimum export price"},
-    "tariff": {"it": "tariffa", "en": "tariff"},
-    "agreement": {"it": "accordo", "en": "agreement"},
-    "import_alert": {"it": "allerta all'import", "en": "import alert"},
-}
 # Regulation types that can move a purchase cost (proposals and food-safety alerts are handled apart).
 COST_DOC_TYPES = ["regulation", "antidumping", "tariff", "price_floor", "export_rule", "agreement", "import_alert",
                   "notice", "residue_alert"]
+FOOD_SAFETY_DOC_TYPES = ["food_safety_notification", "residue_alert", "import_alert"]
 
 MEASURE_LABELS = {
     "mfn": {"it": "dazio per i paesi terzi", "en": "third-country duty"},
@@ -471,7 +457,7 @@ def _rx(p: str) -> re.Pattern:
 
 TOPIC_PATTERNS: dict[str, re.Pattern] = {
     "prices": _rx(r"\b(?:prezz\w*|price\w*|pricing|quotazion\w*|listin\w*|valor\w* unitar\w*|unit values?|precio\w*|"
-                  r"preco\w*|quanto cost\w*|how much)"),
+                  r"preco\w*|quanto cost\w*|how much(?! honey))"),
     "trade": _rx(r"\b(?:esport\w*|export\w*|import(?!ant)\w*|commerc\w*|trade|scambi\w*|spedizion\w*|shipments?|"
                  r"volum\w*|flussi|flows?|dogan\w*|customs)"),
     "production": _rx(r"\b(?:produzion\w*|production|produc(?:e|ed|es|ing|tion)|produttiv\w*|raccolt\w*|harvest\w*|"
@@ -482,7 +468,8 @@ TOPIC_PATTERNS: dict[str, re.Pattern] = {
     "report": _rx(r"\b(?:report\w*|rapport[oi]\b|bollettin\w*|bulletins?|relazion\w*|pubblicazion\w*|"
                   r"national honey report|riassum\w*|summari[sz]\w*)"),
     "regulation": _rx(r"\b(?:normativ\w*|regolament\w*|regulat\w*|legg[ei]\b|laws?\b|direttiv\w*|directives?|"
-                      r"anti-?dumping|rasff|allert\w*|food safety|sicurezza alimentare|certificaz\w*|residu\w*)"),
+                      r"anti-?dumping|certificaz\w*)"),
+    "food_safety": _rx(r"\b(?:rasff|allert\w*|(?:food|safety|import) alerts?|food safety|sicurezza alimentare|residu\w*)"),
     "duties": _rx(r"\b(?:dazi\w*|dazio|dut(?:y|ies)|tarif\w*|contingent\w*|tariff quotas?|quote tariffarie|arancel\w*)"),
     "quotes": _rx(r"\b(?:offert[ae]\w*|offers?\b|fornitor\w*|suppliers?|preventiv\w*)"),
     "costs": _rx(r"\b(?:cost[oi] di acquisto|purchas\w* costs?|nostri costi|our costs|costo sbarcato|landed cost|"
@@ -492,7 +479,8 @@ TOPIC_PATTERNS: dict[str, re.Pattern] = {
     "world": _rx(r"\b(?:mercato mondiale|mercati mondiali|mondo|mondiale|world(?:wide)?|global\w*|"
                  r"internazional\w*|international)"),
 }
-DATA_TOPICS = {"prices", "trade", "production", "regulation", "duties", "fx"}
+RULE_TOPICS = {"regulation", "duties", "food_safety"}
+DATA_TOPICS = {"prices", "trade", "production", "fx"} | RULE_TOPICS
 
 PRICE_TYPE_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("import_unit_value", _rx(r"\b(?:valor\w* unitar\w* (?:all'?)?import\w*|import unit values?|"
@@ -524,16 +512,15 @@ _SOURCE_WORDS = _rx(r"\b(?:usda|fda|ams|fao|faostat|eurostat|comext|comtrade|ism
 
 _EU_WORDS = _rx(r"\b(?:unione europea|european union|union europea|europe[oaie]?|europa|europe)\b")
 _EU_CASED = re.compile(r"(?<![\w-])(?:UE|EU)(?![\w])")
-_EXTRA_COUNTRY_WORDS = {
-    "USA": _rx(r"\b(?:american[oaie]|americans?|statunitens[ei]|stati uniti|united states)\b"),
-}
-# Short reference names that are also ordinary words in a question ("male", "Turkey" the bird...).
-_NAME_STOPWORDS = {"mali", "male", "chad", "niger", "georgia", "jordan", "guinea", "turkey", "chile", "oman"}
+# "Riassumi in italiano", "answer in English": the language of the answer, not a country.
+_ANSWER_LANGUAGE = re.compile(r"\bin (?:italiano|inglese|(?:italian|english)(?! \w*(?:honey|market|trade|import|export|price)))\b", re.I)
+_LOWER_CASE_WORDS = {"mali", "niger"}      # country names only with a capital letter (Italian "mali" = ills; "niger" seed)
 
 _DIR_UP = _rx(r"\b(?:aument\w*|cresc\w*|crebber\w*|salit\w*|rialz\w*|increas\w*|grow\w*|grew|rise|rose|risen|"
               r"higher|piu alt\w*)")
 _DIR_DOWN = _rx(r"\b(?:diminu\w*|calat\w*|calo\b|cal[ai]\b|scese|scesi|ridott\w*|ridu\w*|decreas\w*|declin\w*|fell|"
                 r"fall\w*|drop\w*|lower|piu bass\w*)")
+_FROM = _rx(r"\b(?:dal|dall|dallo|dalla|dai|dagli|dalle|from)\b")      # "importare dall'Ucraina"
 
 
 def _period_from_text(f: str, today: date) -> Period | None:
@@ -560,22 +547,21 @@ def _period_from_text(f: str, today: date) -> Period | None:
 
 
 def parse_countries(text: str) -> tuple[list[str], bool]:
-    """(ISO3 codes in order of mention, EU mentioned). Source names never count as countries."""
+    """(ISO3 codes, EU mentioned). Source names never count as countries."""
+    text = _ANSWER_LANGUAGE.sub(" ", text)
     cleaned = _SOURCE_WORDS.sub(" ", fold(text))
     original = re.sub(r"(?i)\b(?:usda|fda|faostat|fao|eurostat|comtrade)\b", " ", text)
     found: list[str] = [c for c in tag_countries(original) if c not in PSEUDO]
-    for iso3, rx in _EXTRA_COUNTRY_WORDS.items():
-        if iso3 not in found and rx.search(cleaned):
-            found.append(iso3)
-    # Countries without news keywords: reference names (EN/IT/ES/FR/DE) on 1-3 word n-grams.
-    words = re.findall(r"[a-z]+(?:'[a-z]+)?", cleaned)
+    found += [c for c in countries_by_form(cleaned) if c not in found]
+    # Countries without news keywords: reference names (EN/IT/ES/FR/DE) of 1-4 words ("l'Olanda" is two).
+    words = re.findall(r"[a-z]+", cleaned)
     taken: set[int] = set()
-    for n in (3, 2, 1):
+    for n in (4, 3, 2, 1):
         for i in range(len(words) - n + 1):
             if any(j in taken for j in range(i, i + n)):
                 continue
             gram = " ".join(words[i:i + n])
-            if len(gram) < 4 or gram in _NAME_STOPWORDS:
+            if len(gram) < 4 or (gram in _LOWER_CASE_WORDS and gram.capitalize() not in text):
                 continue
             code = lookup_iso3(gram)
             if code and code not in PSEUDO and is_known_iso3(code):
@@ -624,7 +610,7 @@ def parse_question(text: str, lang: str = "it", today: date | None = None) -> Qu
     if q.period is None and len(q.years) == 1:
         q.period = _year_period(q.years[0], today)
     # "dazi USA sul miele brasiliano": the United States (or the EU) is the importing side, not an origin.
-    if q.topics & {"duties", "regulation"}:
+    if q.topics & RULE_TOPICS:
         if "USA" in q.countries and len(q.countries) > 1:
             q.countries.remove("USA")
             q.jurisdictions.append("US")
@@ -661,7 +647,7 @@ def _mode(q: Question) -> str:
         return "prices"
     if "news" in t:
         return "news"
-    if t & {"regulation", "duties"}:
+    if t & RULE_TOPICS:
         return "regulation"
     if "production" in t:
         return "production"
@@ -905,10 +891,10 @@ class Retriever:
     def _variety_name(self, s: ov.PriceSeries) -> str | None:
         if s.variety == Variety.UNSPECIFIED.value:
             return None
+        name = honey_name(s.variety, s.latest.variety_raw)
         if s.variety == Variety.OTHER.value:
-            raw = (s.latest.variety_raw or "").strip()
-            return raw[:40] if raw else self.t("altra varietà", "other variety")
-        return VARIETY_LABELS.get(s.variety, {}).get(self.lang, s.variety)
+            return name[:40] if name else self.t("altra varietà", "other variety")
+        return name or VARIETY_LABELS.get(s.variety, {}).get(self.lang, s.variety)
 
     def series_name(self, s: ov.PriceSeries) -> str:
         """'Argentina · Millefiori (bianco)': origin, variety (when stated) and colour grade."""
@@ -1142,24 +1128,35 @@ class Retriever:
 
     # -- trade -------------------------------------------------------------------
     def _trade_total_fact(self, row: dict, flow: str) -> Fact:
+        """What a country declared: a full year (`api/trade.py`) or the year so far (`api/ytd.py`)."""
         lang = self.lang
         name = self.country(row["iso3"])
+        months = row.get("month_to")
+        prev, change = (row["previous"], row["change_volume_pct"]) if months else (row["prev"], row["yoy_volume_pct"])
+        months = months if months != 12 else None
+        period, before = (_months_span(months, y, lang) if months else str(y) for y in (row["year"], row["year"] - 1))
         what = self.t("esportazioni totali di miele" if flow == "export" else "importazioni totali di miele",
                       "total honey exports" if flow == "export" else "total honey imports")
-        text = f"{name} — {what} {row['year']}: {_tonnes(row['net_weight_kg'], lang)}"
-        extra = []
-        if row.get("usd_value"):
+        weighed = row["net_weight_kg"] is not None        # Uruguay's customs publish values only
+        if not weighed:
+            change = row["change_value_pct"] if row.get("month_to") else row["yoy_value_pct"]
+
+        def amount(figure: dict) -> str:
+            return _tonnes(figure["net_weight_kg"], lang) if weighed else _money(figure["usd_value"], "USD", lang)
+
+        text = f"{name} — {what} {period}: {amount(row)}"
+        extra = [] if weighed else [self.t("peso non pubblicato", "weight not published")]
+        if weighed and row.get("usd_value"):
             extra.append(_money(row["usd_value"], "USD", lang))
         if row.get("unit_value_usd_per_kg"):
             extra.append(self.t(f"valore unitario {_num(row['unit_value_usd_per_kg'], lang)} USD/kg",
                                 f"unit value {_num(row['unit_value_usd_per_kg'], lang)} USD/kg"))
         if extra:
             text += f" ({'; '.join(extra)})"
-        prev = row.get("prev")
-        if prev and prev.get("net_weight_kg") is not None:
-            text += f"; {prev['year']}: {_tonnes(prev['net_weight_kg'], lang)}"
-            if row.get("yoy_volume_pct") is not None:
-                text += f" ({_pct(row['yoy_volume_pct'], lang)})"
+        if prev and prev["net_weight_kg" if weighed else "usd_value"] is not None:
+            text += f"; {before}: {amount(prev)}"
+            if change is not None:
+                text += f" ({_pct(change, lang)})"
         text += "."
         if row.get("summed_from_partners"):
             text += self.t(" Totale ottenuto sommando i paesi partner dichiarati.", " Total summed from the declared partner countries.")
@@ -1171,31 +1168,36 @@ class Retriever:
             official = (_tonnes(ov_, lang) if corr.get("field") != "value"
                         else _money(ov_, corr.get("currency") or "USD", lang)) if ov_ is not None else "—"
             text += self.correction_note(corr, official, part=bool(corr.get("part_of_total")))
-        return Fact(kind="trade", title=f"{name} · {what} · {row['year']}", text=text,
+        return Fact(kind="trade", title=f"{name} · {what} · {period}", text=text,
                     status=fact_status(row.get("data_status"), row.get("reliability"), _as_date(row.get("period_end")), self.today),
                     source=row.get("source"), url=row.get("source_url"), link=f"/paesi/{row['iso3']}",
-                    published_at=row.get("published_at"), period_label=str(row["year"]), unit="t",
+                    published_at=row.get("published_at"), period_label=period, unit="t",
                     data_status=row.get("data_status"), reliability=row.get("reliability"),
-                    is_demo=bool(row.get("is_demo")), country=row["iso3"], key=f"trade:{row['iso3']}:{flow}:{row['year']}",
-                    meta={"change_pct": row.get("yoy_volume_pct"), "correction": corr})
+                    is_demo=bool(row.get("is_demo")), country=row["iso3"], key=f"trade:{row['iso3']}:{flow}:{period}",
+                    meta={"change_pct": change, "correction": corr})
 
-    def trade_country_facts(self, iso3: str, flows: tuple[str, ...] = ("export", "import")) -> int:
-        """Latest complete year of the country's own declarations (the flow that matters for it)."""
+    def trade_country_facts(self, iso3: str, flows: tuple[str, ...] = ("export", "import"), year: int | None = None) -> int:
+        """The country's own declarations: the year so far and its latest full year, or the past `year` asked about.
+        Of its two flows, the one that matters for it."""
         from ..api import trade as tr
+        from ..api.ytd import reporter_ytd
 
         totals = tr.Totals(self.tctx, flows=list(flows), reporters=[iso3])
-        rows = {}
+        past = year is not None and year < self.today.year
+        rows: dict[str, list[dict]] = {}
         for flow in flows:
-            c = totals.latest_complete(iso3, flow)
-            if c is not None:
-                rows[flow] = tr.candidate_total(self.tctx, c, totals)
+            c = (totals.best(iso3, flow, year) if past else None) or totals.latest_complete(iso3, flow)
+            full = tr.candidate_total(self.tctx, c, totals) if c is not None else None
+            so_far = None if past else reporter_ytd(self.tctx, iso3, flow)["figure"]
+            if full or so_far:
+                rows[flow] = [r for r in (so_far, full) if r]
         if len(rows) == 2:   # an origin's imports (or a market's exports) are negligible: keep the one that matters
-            e, i = rows["export"].get("net_weight_kg") or 0, rows["import"].get("net_weight_kg") or 0
+            e, i = (rows[flow][-1]["net_weight_kg"] or 0 for flow in ("export", "import"))
             if e < 0.1 * i:
                 rows.pop("export")
             elif i < 0.1 * e:
                 rows.pop("import")
-        return sum(self.add(self._trade_total_fact(row, flow)) for flow, row in rows.items())
+        return sum(self.add(self._trade_total_fact(row, flow)) for flow, found in rows.items() for row in found)
 
     def _monthly(self, *, source_key: str, flow: str, year: int, reporter: str | None = None,
                  partner: str | None = None, by: str = "partner") -> tuple[dict, dict] | None:
@@ -1300,18 +1302,30 @@ class Retriever:
             rows = self.ytd_by_key(source_key="eurostat_comext", flow="import", year=year - 1, reporter="EU27")
         return sum(self.add(self._eu_import_fact(r)) for r in rows if r["key"] in partners)
 
-    def trade_ranking_facts(self, flow: str, direction: str, year: int) -> int:
-        """Which countries' exports (or imports) rose / fell: the months already published this year
-        (EU import declarations as the mirror of exports to the EU; Brazil's own monthly exports),
-        then the latest complete year each country declared. Ranked by the change in tonnes."""
+    def trade_ranking_facts(self, flow: str, direction: str | None, year: int) -> int:
+        """Who exports (imports) the most; or, with a `direction`, whose exports (imports) rose or fell the most, in
+        tonnes. First the months already published of `year`, then full years, as each country declared them. For
+        exports that rose or fell also what the EU declares to have bought: some large origins publish no months."""
         from ..api import trade as tr
+        from ..api.ytd import leaders_ytd
 
-        sign = -1 if direction == "decrease" else 1
+        sign = {"increase": 1, "decrease": -1}.get(direction or "", 0)
+
+        def ranked(rows: list[dict], before: str, limit: int) -> list[dict]:
+            if not sign:
+                return rows[:limit]
+            gain = {r["iso3"]: sign * ((r["net_weight_kg"] or 0) - r[before]["net_weight_kg"])
+                    for r in rows[:RANKED_COUNTRIES] if r[before] and r[before]["net_weight_kg"] is not None}
+            return sorted((r for r in rows if gain.get(r["iso3"], 0) > 0), key=lambda r: -gain[r["iso3"]])[:limit]
+
         added = 0
-        if flow == "export":
+        this_year = year == self.today.year
+        months = leaders_ytd(self.tctx, limit=RANKED_COUNTRIES).get(flow, {}).get("rows", []) if this_year else []
+        for r in ranked(months, "previous", 6):
+            added += self.add(self._trade_total_fact(r, flow))
+        if flow == "export" and sign:
             rows = self.ytd_by_key(source_key="eurostat_comext", flow="import", year=year, reporter="EU27")
-            big = [r for r in rows if r["cur_kg"] >= YTD_MIN_KG or r["prev_kg"] >= YTD_MIN_KG]
-            big = [r for r in big if r["prev_kg"] > 0]
+            big = [r for r in rows if r["prev_kg"] > 0 and max(r["cur_kg"], r["prev_kg"]) >= YTD_MIN_KG]
             sel = sorted((r for r in big if sign * (r["cur_kg"] - r["prev_kg"]) > 0),
                          key=lambda r: -sign * (r["cur_kg"] - r["prev_kg"]))
             for r in sel[:6]:
@@ -1323,30 +1337,27 @@ class Retriever:
                           f"stessi mesi del {year - 1}, secondo le importazioni dichiarate dall'UE.",
                           f"Exports to the EU, {span}: {ups} of {len(big)} origins (above 500 t) up on the same months "
                           f"of {year - 1}, according to the imports declared by the EU.")
-            elif year == self.today.year:
-                self.note(f"Per il {year} non ci sono ancora dati mensili di commercio nel database.",
-                          f"There are no monthly trade data for {year} in the database yet.")
-            for r in self.ytd_by_key(source_key="br_comexstat", flow="export", year=year, by="reporter"):
-                if r["key"] not in PSEUDO and r["prev_kg"] and sign * (r["cur_kg"] - r["prev_kg"]) > 0:
-                    name = self.country(r["key"])
-                    added += self.add(self._ytd_fact(r, what_it=f"{name} — esportazioni di miele dichiarate",
-                                                     what_en=f"{name} — declared honey exports",
-                                                     key=f"ytd:{r['key']}:export:{r['year']}", country=r["key"]))
-        # latest complete calendar year, as each country declared it (top 20 by volume)
-        lead = tr.trade_leaders(flow=flow, year=None, metric="volume", basis="declared", limit=300, db=self.db)
-        top = [r for r in lead.get("rows", [])[:20] if r.get("prev") and r["prev"].get("net_weight_kg") is not None]
-        sel = sorted((r for r in top if sign * (r["net_weight_kg"] - r["prev"]["net_weight_kg"]) > 0),
-                     key=lambda r: -sign * (r["net_weight_kg"] - r["prev"]["net_weight_kg"]))
-        for r in sel[:5]:
+        # Each country's latest full year: one that has not published last year's yet is not left out.
+        latest = sorted((r for r in tr.latest_totals(self.tctx, flow).values() if r["year"] >= self.today.year - 2),
+                        key=lambda r: -(r["net_weight_kg"] or 0))
+        full = latest if this_year else \
+            tr.trade_leaders(flow=flow, year=year, metric="volume", basis="declared", limit=300, db=self.db)["rows"]
+        for r in ranked(full, "prev", 5 if sign else 8):
             added += self.add(self._trade_total_fact(r, flow))
-        if lead.get("year"):
-            self.note(f"Ultimo anno completo con dati annuali dichiarati: {lead['year']} (tra i primi 20 paesi per volume).",
-                      f"Latest complete year of declared annual data: {lead['year']} (among the top 20 countries by volume).")
-        if year == self.today.year:
-            self.note(f"Per il {year} non esiste ancora un totale annuale: uso i mesi già pubblicati, confrontati con gli "
-                      f"stessi mesi del {year - 1}.",
-                      f"There is no annual total for {year} yet: the months already published are compared with the "
-                      f"same months of {year - 1}.")
+        if this_year and full:
+            silent = [self.country(r["iso3"]) for r in full[:8] if r["iso3"] not in {m["iso3"] for m in months}]
+            self.note(f"Per il {year} ogni riga riporta i mesi già pubblicati da quel paese"
+                      + (f" (nel database non ci sono dati mensili di: {', '.join(silent)})" if silent else "")
+                      + ". Seguono gli ultimi anni completi dichiarati.",
+                      f"For {year} each line gives the months that country has already published"
+                      + (f" (no monthly data in the database for: {', '.join(silent)})" if silent else "")
+                      + ". The latest full years declared follow.")
+        elif full:
+            late = [self.country(r["iso3"]) for r in latest[:8] if r["year"] < year]
+            self.note(f"Paesi con il totale del {year} già dichiarato: {len(full)}"
+                      + (f"; tra i maggiori manca ancora: {', '.join(late)}" if late else "") + ".",
+                      f"Countries that have declared their {year} total: {len(full)}"
+                      + (f"; still missing among the largest: {', '.join(late)}" if late else "") + ".")
         return added
 
     # -- production --------------------------------------------------------------
@@ -1557,14 +1568,14 @@ class Retriever:
     # -- regulations and duties --------------------------------------------------
     def regulation_fact(self, r: RegulationItem) -> Fact:
         src = self.sources.get(r.source_id)
-        dt = DOC_TYPE_LABELS.get(r.doc_type, {}).get(self.lang, r.doc_type)
+        dt = doc_type_name(r.doc_type, self.lang)
         pub = r.published_at or r.collected_at.date()
         ref = (r.reference or "").strip()
         ref = ref if ref and len(ref) <= 40 and ":/" not in ref else ""
         text = f"{_jurisdiction_name(r.jurisdiction, self.lang)} — {dt}: «{_clip(r.title, 220)}»" + (f" ({ref})" if ref else "")
         text += ", " + self.t(f"pubblicato il {_date(pub, self.lang)}", f"published on {_date(pub, self.lang)}")
-        if r.status:
-            text += self.t(f", stato: {r.status}", f", status: {r.status}")
+        if r.status and r.status != "published":
+            text += self.t(", stato: ", ", status: ") + status_name(r.status, self.lang)
         text += "."
         return Fact(kind="regulation", title=_clip(r.title, 160), text=text,
                     status=fact_status("published", src.reliability if src else None, None, self.today),
@@ -1589,6 +1600,16 @@ class Retriever:
             q = q.where(R.jurisdiction.in_(jurisdictions))
         rows = self.db.scalars(q.order_by(R.published_at.desc().nulls_last(), R.id.desc()).limit(limit)).all()
         return sum(self.add(self.regulation_fact(r)) for r in rows)
+
+    def food_safety_facts(self, *, country: str | None = None, days: int | None = None, limit: int = 5,
+                          jurisdictions: list[str] | None = None) -> None:
+        """The newest alerts and residue results. They come a few times a year: twelve months unless asked otherwise."""
+        days = days or 365
+        if not self.regulation_facts(countries=[country] if country else None, days=days, limit=limit,
+                                     doc_types=FOOD_SAFETY_DOC_TYPES, jurisdictions=jurisdictions or None):
+            it_, en_ = (f"su {self.country(country)}", f"about {self.country(country)}") if country else ("sul miele", "on honey")
+            self.note(f"Nessuna allerta alimentare {it_} negli ultimi {days} giorni nel database.",
+                      f"No food-safety alert {en_} in the last {days} days in the database.")
 
     def _duty_fact(self, m: TariffMeasure, origins: list[str]) -> Fact:
         """One measure; a tariff quota shared by several origins is ONE fact naming all of them."""
@@ -1901,7 +1922,7 @@ def retrieve(session: Session, q: Question, *, quote_ids: list[int] | None = Non
         _plan_compare(r, q)
     elif mode == "trade_ranking":
         year = q.period.year if q.period and q.period.kind == "year" and q.period.year else r.today.year
-        if not r.trade_ranking_facts(q.flow or "export", q.direction or "increase", year):
+        if not r.trade_ranking_facts(q.flow or "export", q.direction, year):
             r.note("Nessun dato di commercio utilizzabile per rispondere.", "No usable trade data to answer.")
     elif mode == "country":
         _plan_country(r, q)
@@ -1915,7 +1936,10 @@ def retrieve(session: Session, q: Question, *, quote_ids: list[int] | None = Non
             r.note(f"Nessuna notizia negli ultimi {days or NEWS_DAYS} giorni nel database.",
                    f"No news in the last {days or NEWS_DAYS} days in the database.")
     elif mode == "regulation":
-        r.regulation_facts(days=days or REG_DAYS, limit=8, jurisdictions=q.jurisdictions or None)
+        if "food_safety" in q.topics:
+            r.food_safety_facts(days=days, limit=8, jurisdictions=q.jurisdictions)
+        if q.topics & {"regulation", "duties"}:
+            r.regulation_facts(days=days or REG_DAYS, limit=8, jurisdictions=q.jurisdictions or None)
         if "duties" in q.topics:
             r.duty_facts(KEY_ORIGINS, jurisdictions=tuple(q.jurisdictions) or ("EU", "US"), quotas_only=True)
     elif mode == "production":
@@ -1932,9 +1956,18 @@ def retrieve(session: Session, q: Question, *, quote_ids: list[int] | None = Non
     return r
 
 
+def _own_flows(q: Question, iso3: str) -> tuple[str, ...]:
+    """The side of a country's trade a question is about: "importare dall'Ucraina" is about what Ukraine exports."""
+    sold_by = _FROM.split(q.text, maxsplit=1)[1:]
+    if q.flow == "import" and sold_by and iso3 in parse_countries(sold_by[0])[0]:
+        return ("export",)
+    return (q.flow,) if q.flow else ("export", "import")
+
+
 def _plan_country(r: Retriever, q: Question) -> None:
     countries = q.countries[:3]
-    topics = q.topics & {"prices", "trade", "production", "news", "regulation", "duties"}
+    year = q.period.year if q.period and q.period.kind == "year" else None
+    topics = q.topics & ({"prices", "trade", "production", "news"} | RULE_TOPICS)
     if not topics:
         topics = {"prices", "trade", "production", "news", "duties"}
     window = q.days or NEWS_DAYS
@@ -1944,14 +1977,17 @@ def _plan_country(r: Retriever, q: Question) -> None:
                                                     price_types=q.price_types or None):
             r.note(f"Nessun prezzo recente nel database per {name} con i criteri richiesti.",
                    f"No recent price in the database for {name} with the requested criteria.")
-        if ("trade" in topics or topics == {"prices"}) and c not in EU27_MEMBERS:
+        flows = _own_flows(q, c)
+        if ("trade" in topics or topics == {"prices"}) and c not in EU_MEMBERS and "export" in flows:
             r.eu_imports_ytd_facts([c])
         if "trade" in topics:
-            r.trade_country_facts(c, flows=(q.flow,) if q.flow else ("export", "import"))
+            r.trade_country_facts(c, flows=flows, year=year)
         if "production" in topics and not r.production_facts([c]):
             r.note(f"Nessun dato di produzione per {name}.", f"No production data for {name}.")
         if "duties" in topics:
             r.duty_facts([c], jurisdictions=tuple(q.jurisdictions) or ("EU", "US"))
+        if "food_safety" in topics:
+            r.food_safety_facts(country=c, days=q.days, limit=5, jurisdictions=q.jurisdictions)
         if topics & {"regulation", "duties", "prices"}:
             r.regulation_facts(countries=[c], days=q.days or (365 if "regulation" in topics else REG_DAYS), limit=4,
                                jurisdictions=q.jurisdictions or None)
@@ -1970,7 +2006,7 @@ def _plan_country(r: Retriever, q: Question) -> None:
                 for c in countries[:2]:
                     r.regulation_facts(countries=[c], days=365, limit=3)
                     r.price_facts(origins=[c], caps={"wholesale_bulk": 1, "import_unit_value": 1, "export_unit_value": 1})
-                    if c not in EU27_MEMBERS:
+                    if c not in EU_MEMBERS:
                         r.eu_imports_ytd_facts([c])
                     r.trade_country_facts(c)
                     r.production_facts([c])
@@ -1986,8 +2022,8 @@ def _plan_compare(r: Retriever, q: Question) -> None:
         r.price_facts(origins=[c], varieties=q.varieties or None, price_types=q.price_types or None,
                       caps={"wholesale_bulk": 1, "import_unit_value": 1, "export_unit_value": 1, "producer": 1})
     for c in countries:
-        r.trade_country_facts(c, flows=(q.flow,) if q.flow else ("export", "import"))
-    r.eu_imports_ytd_facts([c for c in countries if c not in EU27_MEMBERS])
+        r.trade_country_facts(c, flows=_own_flows(q, c))
+    r.eu_imports_ytd_facts([c for c in countries if c not in EU_MEMBERS])
     r.production_facts(countries)
     r.duty_facts(countries, jurisdictions=("EU",))
     r.news_facts(countries=countries, days=q.days or NEWS_DAYS, limit=4)
@@ -1996,7 +2032,7 @@ def _plan_compare(r: Retriever, q: Question) -> None:
 def _plan_costs(r: Retriever) -> None:
     """What moves Parodi Group's purchase cost: prices of the origins it buys from, the dollar, the
     duties and quota balances, recent rules on trade, and high-relevance news."""
-    origins = [o for o in KEY_ORIGINS if o not in EU27_MEMBERS]
+    origins = [o for o in KEY_ORIGINS if o not in EU_MEMBERS]
     if not r.price_moves(cap=5, origins=origins, price_types=COST_PRICE_TYPES):
         r.price_facts(origins=origins[:5], price_types=["wholesale_bulk", "import_unit_value"], max_total=5)
     r.fx_fact("USD")
@@ -2343,16 +2379,11 @@ def structured_sections(r: Retriever) -> list[dict]:
 
 
 def how_to_enable(lang: str) -> dict:
+    """The AI key without the interface's own box: the lines of the .env file."""
     return {
-        "file": ".env",
         "lines": ["PALADEX_LLM_PROVIDER=anthropic", "PALADEX_ANTHROPIC_API_KEY=…"],
-        "alternative": ["PALADEX_LLM_PROVIDER=openai", "PALADEX_OPENAI_API_KEY=…"],
-        "text": _l(lang, "Per attivare l'analisi IA, scegliere il servizio (Anthropic oppure OpenAI) e incollare la "
-                         "chiave nel riquadro «Servizio IA e chiave» (qui o nella pagina Fonti e qualità): vale subito, "
-                         "senza riavviare. In alternativa, aggiungere al file .env nella cartella del programma:",
-                   "To enable AI analysis, choose the service (Anthropic or OpenAI) and paste the key in the "
-                   "\u201cAI service and key\u201d box (here or on the Sources & quality page): it applies at once, without "
-                   "restarting. Alternatively, add to the .env file in the program folder:"),
+        "text": _l(lang, "Aggiungere queste righe al file .env nella cartella del programma, poi riavviare Paladex:",
+                   "Add these lines to the .env file in the program folder, then restart Paladex:"),
     }
 
 

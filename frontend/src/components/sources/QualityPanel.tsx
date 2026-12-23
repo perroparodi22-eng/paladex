@@ -40,15 +40,12 @@ export function QualityPanel({ onNotice }: { onNotice: (n: { tone: 'ok' | 'warn'
   })
 
   const issues = useMemo(() => (q.data?.issues ?? []).filter((i) => sev === 'all' || i.severity === sev), [q.data, sev])
-  const counts = q.data?.counts ?? { critical: 0, warning: 0, info: 0 }
-  const total = q.data?.total ?? 0
   const shown = showAll ? issues : issues.slice(0, VISIBLE)
 
+  const counted = (label: string, n: number | undefined) => (n === undefined ? label : `${label} · ${fmtNumber(n, lang)}`)
   const sevOptions: { value: SevFilter; label: string }[] = [
-    { value: 'all', label: `${t('sources.q.all')} · ${fmtNumber(total, lang)}` },
-    { value: 'critical', label: `${t('sources.q.sev.critical')} · ${fmtNumber(counts.critical, lang)}` },
-    { value: 'warning', label: `${t('sources.q.sev.warning')} · ${fmtNumber(counts.warning, lang)}` },
-    { value: 'info', label: `${t('sources.q.sev.info')} · ${fmtNumber(counts.info, lang)}` },
+    { value: 'all', label: counted(t('sources.q.all'), q.data?.total) },
+    ...(['critical', 'warning', 'info'] as const).map((s) => ({ value: s, label: counted(t(`sources.q.sev.${s}`), q.data?.counts[s]) })),
   ]
 
   return (
@@ -65,9 +62,11 @@ export function QualityPanel({ onNotice }: { onNotice: (n: { tone: 'ok' | 'warn'
               {run.isPending ? t('sources.q.rechecking') : t('sources.q.recheck')}
             </button>
           )}
-          <span className="text-[0.82rem] text-muted" title={fmtDateTime(asUtc(q.data?.last_check_at), lang)}>
-            {q.data?.last_check_at ? t('sources.q.lastCheck', { t: fmtAgo(q.data.last_check_at, lang) }) : t('sources.q.neverChecked')}
-          </span>
+          {q.data && (
+            <span className="text-[0.82rem] text-muted" title={fmtDateTime(asUtc(q.data.last_check_at), lang)}>
+              {q.data.last_check_at ? t('sources.q.lastCheck', { t: fmtAgo(q.data.last_check_at, lang) }) : t('sources.q.neverChecked')}
+            </span>
+          )}
         </div>
       </div>
 

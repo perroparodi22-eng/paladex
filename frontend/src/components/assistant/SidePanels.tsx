@@ -4,7 +4,7 @@ import clsx from 'clsx'
 import { MessageSquareText, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AiBadge, Panel } from '@/components/ui'
+import { AiBadge, Loading, Panel } from '@/components/ui'
 import { useI18n } from '@/i18n'
 import { api } from '@/lib/api'
 import { fmtDate, fmtDateTime } from '@/lib/format'
@@ -34,18 +34,19 @@ export function Suggestions({ onPick, disabled, compact = false }: { onPick: (q:
   )
 }
 
+/** `items` undefined: still loading. */
 export function HistoryPanel({ items, onOpen, onClear, busy }: {
-  items: HistoryItem[]; onOpen: (id: string) => void; onClear: () => void; busy?: boolean
+  items: HistoryItem[] | undefined; onOpen: (id: string) => void; onClear: () => void; busy?: boolean
 }) {
   const { t, lang } = useI18n()
   return (
     <Panel title={t('assistant.history.title')} bodyClassName="p-0"
-      footer={items.length > 0 ? (
+      footer={items?.length ? (
         <button type="button" className="inline-flex items-center gap-1.5 hover:text-down disabled:opacity-50" onClick={onClear} disabled={busy}>
           <Trash2 size={13} /> {t('assistant.history.clear')}
         </button>
       ) : undefined}>
-      {items.length === 0 ? (
+      {!items ? <Loading /> : items.length === 0 ? (
         <p className="px-5 py-4 text-sm text-muted">{t('assistant.history.empty')}</p>
       ) : (
         <ul className="max-h-[22rem] divide-y divide-line-soft overflow-y-auto">

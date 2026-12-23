@@ -41,7 +41,7 @@ from typing import Any
 
 from dateutil.relativedelta import relativedelta
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, defer
 
 from ..db import get_db
@@ -59,7 +59,8 @@ from ..models import (
     TradeFlowObservation,
     utcnow,
 )
-from ..reference.varieties import LABELS as VARIETY_LABELS
+from ..reference.varieties import SEVERAL_HONEYS, honey_key, honey_label
+from ..services import news as news_service
 from ..services.corrections import briefs_by_id
 from .common import demo_clause, freshness, iso, show_demo, source_brief
 from .memo import cached
@@ -100,6 +101,7 @@ SPARK_POINTS = 13
 REPORT_RECENT_DAYS = 14
 NEWS_BRIEFING_DAYS = 3
 NEWS_BLOCK_DAYS = 30
+NEWS_BLOCK_ITEMS = 8
 NEWS_MIN_RELEVANCE = 60
 NEWS_COUNTRY_DAYS = 7
 TRADE_MOVE_MIN_PCT = 10.0
@@ -383,9 +385,8 @@ class Ctx:
             return iso3
         return c.name_it if self.lang == "it" else c.name_en
 
-    def variety(self, key: str | None) -> str:
-        lab = VARIETY_LABELS.get(key or "")
-        return lab[self.lang] if lab else (key or "—")
+    def variety(self, key: str | None, raw: str | None = None) -> str:
+        return honey_label(key, raw, self.lang) if key else "—"
 
     def price_type(self, key: str) -> str:
         lab = PRICE_TYPE_LABELS.get(key)
@@ -432,7 +433,7 @@ class Ctx:
     # -- shared analyses --------------------------------------------------------
     def price_series(self) -> list[PriceSeries]:
         """All current price series (one per source/type/origin/variety/market/grade/currency/
-        terms/frequency, the same identity as the prices API) with the recent history needed
+        terms/frequency/honey, the same identity as the prices API) with the recent history needed
         for m/m, y/y and sparklines."""
         if self._price_series is not None:
             return self._price_series
@@ -444,7 +445,8 @@ class Ctx:
     def _load_price_series(self) -> list[PriceSeries]:
         P = PriceObservation
         cols = (P.source_id, P.price_type, P.origin_iso3, P.variety, P.market_iso3, P.market_location,
-                P.color_grade, P.organic, P.currency, P.terms, P.frequency)
+                P.color_grade, P.organic, P.currency, P.terms, P.frequency,
+                case((P.variety.in_(SEVERAL_HONEYS), P.variety_raw)).label("honey"))
         n = len(cols)
         from .prices import bulk_unit_value_clause
 
@@ -452,13 +454,17 @@ class Ctx:
         base = (P.is_current.is_(True), demo_clause(P, self.db), bulk_unit_value_clause(P))
         series: dict[tuple, PriceSeries] = {}
         for row in self.db.execute(select(*cols, func.max(P.period_start), func.count()).where(*base).group_by(*cols)):
-            key = tuple(row[:n])
-            series[key] = PriceSeries(key, row[0], row[1], row[2], row[3], row[4], row[5], row[6], bool(row[7]),
-                                      row[8], row[9], row[10], row[n], row[n + 1])
+            key = (*row[:n - 1], honey_key(row.variety, row.honey))
+            newest, points = row[n:]
+            if same := series.get(key):         # one honey written in two ways ("Honey Dew", "Honeydew")
+                same.latest_start, same.n_points = max(same.latest_start, newest), same.n_points + points
+            else:
+                series[key] = PriceSeries(key, row[0], row[1], row[2], row[3], row[4], row[5], row[6], bool(row[7]),
+                                          row[8], row[9], row[10], newest, points)
 
         def key_of(o: PriceObservation) -> tuple:
             return (o.source_id, o.price_type, o.origin_iso3, o.variety, o.market_iso3, o.market_location,
-                    o.color_grade, o.organic, o.currency, o.terms, o.frequency)
+                    o.color_grade, o.organic, o.currency, o.terms, o.frequency, honey_key(o.variety, o.variety_raw))
 
         since = self.today - timedelta(days=PRICE_BULK_DAYS)
         for o in self.db.scalars(select(P).where(*base, P.period_start >= since).options(*_UNREAD)
@@ -534,14 +540,13 @@ def _tolerance(freq: str) -> int:
 
 
 def _raw_key(raw: str | None) -> str | None:
-    return " ".join(raw.casefold().split()) if raw else None
+    return "".join(raw.casefold().split()) if raw else None
 
 
 def same_product(points: list, last) -> list:
-    """The points of a series that quote the same product as `last`. One series (source, type, origin,
-    variety bucket, market, grade, terms) can hold several products of one variety bucket: CCIAA Cuneo
-    lists 'Millefiori di Alta Montagna' (6.75 EUR/kg) and 'Rododendro' (8.00) both as 'other' every
-    month, and a change from one to the other is not a price move. Matched on the source's own
+    """The points of a series that quote the same product as `last`. One series can hold products the
+    source names apart within one kind of honey (USDA: 'Mixed Flower' and 'Polyfloral', both
+    polyflora), and a change from one to the other is not a price move. Matched on the source's own
     variety text (case and spacing ignored); a series without that text is one product."""
     key = _raw_key(last.variety_raw)
     if key is None:
@@ -610,7 +615,7 @@ def select_tiles(series: list[PriceSeries], today: date, n: int = TILE_COUNT) ->
 
 def series_base_label(ctx: Ctx, s: PriceSeries) -> str:
     origin = ctx.country(s.origin_iso3) if s.origin_iso3 else (s.latest.origin_label or ctx.country(s.market_iso3))
-    return f"{origin} · {ctx.variety(s.variety)}"
+    return f"{origin} · {ctx.variety(s.variety, s.latest.variety_raw)}"
 
 
 def series_label(ctx: Ctx, s: PriceSeries) -> str:
@@ -939,17 +944,12 @@ def _trade_ytd(ctx: Ctx) -> dict | None:
     from .trade import Ctx as TradeCtx
     from .ytd import leaders_ytd
 
-    tctx = TradeCtx(ctx.db, today=ctx.today)
-    out = {}
-    for flow, key in (("import", "importers"), ("export", "exporters")):
-        side = leaders_ytd(tctx, flow)
-        if side is None:
-            continue
+    sides = leaders_ytd(TradeCtx(ctx.db, today=ctx.today))
+    for side in sides.values():
         for r in side["rows"]:
             r["name"] = ctx.country(r["iso3"])
             r["link"] = f"/paesi/{r['iso3']}"
-        out[key] = side
-    return out or None
+    return {f"{flow}ers": side for flow, side in sides.items()} or None
 
 
 def _trade_freshness(ctx: Ctx, rows: list, period: date) -> dict:
@@ -964,10 +964,6 @@ def _trade_freshness(ctx: Ctx, rows: list, period: date) -> dict:
 # ---------------------------------------------------------------------------
 # News / reports
 # ---------------------------------------------------------------------------
-
-
-def _news_when(a: NewsArticle) -> datetime:
-    return a.published_at or a.collected_at
 
 
 def _news_title(a: NewsArticle, lang: str) -> tuple[str, bool]:
@@ -1009,10 +1005,10 @@ def _news_since(since: datetime):
 def block_news(ctx: Ctx) -> dict:
     N = NewsArticle
     since = ctx.now - timedelta(days=NEWS_BLOCK_DAYS)
-    rows = list(ctx.db.scalars(
+    rows = news_service.one_per_story(ctx.db.scalars(
         select(N).where(*_news_base(ctx), N.relevance_score >= NEWS_MIN_RELEVANCE, _news_since(since))
-        .order_by(func.coalesce(N.published_at, N.collected_at).desc(), N.relevance_score.desc()).limit(8)
-    ))
+        .order_by(func.coalesce(N.published_at, N.collected_at).desc(), N.relevance_score.desc())
+    ), NEWS_BLOCK_ITEMS)
     week = ctx.now - timedelta(days=NEWS_COUNTRY_DAYS)
     collected_week = ctx.db.scalar(select(func.count()).select_from(N).where(*_news_base(ctx), _news_since(week))) or 0
     total = ctx.db.scalar(select(func.count()).select_from(N).where(*_news_base(ctx))) or 0
@@ -1025,7 +1021,7 @@ def block_news(ctx: Ctx) -> dict:
         "updated_at": iso(_max(a.collected_at for a in rows)) or iso(
             ctx.db.scalar(select(func.max(N.collected_at)).where(*_news_base(ctx)))),
         "sources": ctx.sources_used((a.source_id for a in rows), _newest_refs(
-            (a.source_id, _news_when(a).date(), None) for a in rows)),
+            (a.source_id, news_service.told_at(a).date(), None) for a in rows)),
         "providers": ctx.providers("news"),
         "link": "/notizie",
     }
@@ -1143,7 +1139,8 @@ def _briefing_prices(ctx: Ctx) -> list[dict]:
             url=last.source_url, link=_prices_link(s), is_demo=last.is_demo, data_status=last.data_status,
             change_pct=ch["mom_pct"], price_type=s.price_type, origin_iso3=s.origin_iso3,
             # the figures of the sentence, for the interface's simple view (frontend lib/plain.ts)
-            market_iso3=s.market_iso3, variety=s.variety, color_grade=s.color_grade, terms=last.terms,
+            market_iso3=s.market_iso3, variety=s.variety, variety_raw=last.variety_raw,
+            color_grade=s.color_grade, terms=last.terms,
             value_per_kg=round(last.price_per_kg, 4), currency=last.currency,
             prev_period_label=ch["mom_period_label"],
         ))
@@ -1212,11 +1209,10 @@ def _briefing_trade(ctx: Ctx) -> list[dict]:
 def _briefing_news(ctx: Ctx) -> list[dict]:
     N = NewsArticle
     since = ctx.now - timedelta(days=NEWS_BRIEFING_DAYS)
-    rows = ctx.db.scalars(
+    rows = news_service.one_per_story(ctx.db.scalars(
         select(N).where(*_news_base(ctx), N.relevance_score >= NEWS_MIN_RELEVANCE, _news_since(since))
         .order_by(N.relevance_score.desc(), func.coalesce(N.published_at, N.collected_at).desc())
-        .limit(BRIEFING_CAPS["news"])
-    )
+    ), BRIEFING_CAPS["news"])
     out = []
     for a in rows:
         item = _news_item(ctx, a)
@@ -1374,7 +1370,7 @@ def block_countries(ctx: Ctx) -> dict:
             mom, s, _ch = price_move[iso3]
             s_price = min(abs(mom), 10) * 2
             reasons.append({"kind": "price", "text": tr["price"].format(
-                variety=ctx.variety(s.variety), pct=fmt_pct(mom, ctx.lang),
+                variety=ctx.variety(s.variety, s.latest.variety_raw), pct=fmt_pct(mom, ctx.lang),
                 period=fmt_period(s.latest.period_label, ctx.lang)),
                 "link": _prices_link(s), "change_pct": mom, "is_demo": s.latest.is_demo})
         s_trade = 0

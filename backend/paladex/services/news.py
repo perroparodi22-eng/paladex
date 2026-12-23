@@ -33,6 +33,8 @@ from __future__ import annotations
 import html as htmlmod
 import re
 import unicodedata
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -40,10 +42,10 @@ from typing import Literal
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from rapidfuzz import fuzz
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from ..models import NewsArticle, Source, utcnow
+from ..models import AlertEvent, AppSetting, NewsArticle, Source, utcnow
 from ..reference.countries import COUNTRY_KEYWORDS, country_name
 
 Outcome = Literal["new", "unchanged", "duplicate", "filtered"]
@@ -367,22 +369,25 @@ _GATE_EXCLUSIONS = _words([
     r"honey mustard", r"honey smacks", r"honey hard cand\w+", r"teas? with (?:\w+ and )?honey",
     # Spanish: cane syrup for rum ("miel virgen de caña"), agave and maple syrup, and the band Miel San Marcos
     r"miel(?: virgen)? de (?:cana|agave|maple|arce|palma)", r"miel san marcos",
-    # a fruit, a grade of brass scrap and a crypto token (Google News searches, Nov 2026)
-    r"honey pomelos?", r"honey ?dew melons?", r"brass honey(?: scrap)?", r"honey (?:brass|scrap)", r"honey price \(hny",
+    # fruits, a grade of brass scrap and a crypto token (Google News searches, Nov and Dec 2026)
+    r"honey (?:pomelo|banana|apple|kumquat|mango|longan)(?:e?s)?", r"honey ?dew melons?", r"brass honey(?: scrap)?",
+    r"honey (?:brass|scrap)", r"honey price \(hny",
+    # cane molasses, a snack flavour, a restaurant of Singapore, a company of Taiwan, a novel
+    r"(?:egyptian )?black honey(?! ?bees?)", r"honey butter", r"wild honey all-day", r"honey hope honesty", r"o mel sem abelhas",
     r"(?:land of )?milk (?:and|&) honey", r"honey,? i shrunk", r"american honey (?:queen|movie|film)",
-    r"mel gibson", r"mel b", r"mel brooks", r"mel tucker", r"mel robbins",
+    r"mel gibson", r"mel b", r"mel brooks", r"mel tucker", r"mel robbins", r"mel lisboa",
     r"royal honey", r"honey packets? (?:with|containing) (?:sildenafil|tadalafil)",
     # Miele the appliance maker, PayPal's "Honey" browser extension, Spanish/French honeymoon
     # (noise sources named in docs/research/news.json)
     r"miele (?:spa|group|gruppe|& cie|elettrodomestici)", r"paypal(?:'s)? honey",
-    r"honey (?:browser |shopping |coupon |chrome )?extension", r"honey coupons?", r"(?:luna|lune) de miel",
+    r"honey (?:browser |shopping |coupon |chrome )?extension", r"honey coupons?", r"(?:lunas?|lunes?) de miel",
 ])
 # Item-level vetoes: male-enhancement "honey" sachets with hidden drugs (FDA warnings). Removing
 # the phrase is not enough because the item still says "honey" elsewhere.
 _GATE_VETO = _words([r"sildenafil", r"tadalafil", r"male enhancement", r"(?:sexual|libido) enhanc\w*",
-                     r"vip honey", r"royal honey", r"miel del amor",
+                     r"vip honey", r"royal honey", r"miel del amor", r"miel erectile",
                      # archaeology trivia ("3,000-year-old honey found in Egyptian tombs")
-                     r"[\d.,]+[ -]years?[ -]old honey", r"egyptian tombs?",
+                     r"[\d.,]+[ -]years?[ -]old honey", r"egyptian tombs?", r"ancient egyptian honey",
                      # fast-food menus ("new hot honey, ranch and Korean BBQ dips")
                      r"mcdonald\w*", r"mcflurry", r"mccrispy", r"burger king", r"kfc",
                      # market-research advertising ("Honey Market Size, Share, Analysis ... 2034") and a crypto token
@@ -446,6 +451,7 @@ _GATE_HU_RAW = re.compile(r"(?<!\w)(?:\w*méz(?!ga)\w*|méhész\w*|méhcsalád\w
 #     output, self-sufficiency). "ハニー" is never read as honey (a nickname and a brand word).
 _GATE_ASIA_RAW = re.compile(r"เลี้ยงผึ้ง|はちみつ|ハチミツ")
 _TH_HONEY, _TH_SECTOR = "น้ำผึ้ง", re.compile(r"ส่งออก|นำเข้า|ราคา|ตลาด|ผลผลิต|เกษตรกร|ผู้ผลิต|ลำไย|วิจัย|มาตรฐาน")
+_TH_NAME = "น้ำผึ้ง ณัฐริกา"         # an actress
 _JA_SECTOR = re.compile(r"輸入|輸出|価格|養蜂|収量|収穫量|生産量|自給率|相場|高騰")
 # ... and a shop or event story (an opening, a gift bag, a festival, a beauty brand) only with a market word
 _JA_SHOP = re.compile(r"オープン|福袋|ギフト|祭り|創業祭|再入荷|ランキング|美容")
@@ -461,13 +467,15 @@ def mentions(text: str | None, words: tuple[str, ...] | list[str]) -> bool:
     return any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", folded) for w in words if w)
 
 
-def is_shop_listing(title: str | None, publisher: str | None = None) -> bool:
-    """A product page, a menu, a social post or a trade-data directory page that a news search
-    returned as if it were an article (first real run of the Thailand and Japan searches, 15 Nov
-    2026: "Honey Bee Drink, Thai Tea (Pack of 24)", "Buy ... Online at Best Price", a restaurant
-    menu, a DJ's post; country searches of 16 Nov 2026: "Honey Malawi Suppliers, Trade & Prices |
-    Market Overview 2026" from Tridge, "Honey in Saudi Arabia Trade" from the OEC)."""
+def is_shop_listing(title: str | None, publisher: str | None = None, language: str | None = None) -> bool:
+    """A page that a news search returned as if it were an article (first real run of the Thailand and
+    Japan searches, 15 Nov 2026: "Honey Bee Drink, Thai Tea (Pack of 24)", "Buy ... Online at Best
+    Price", a restaurant menu, a DJ's post; country searches of 16 Nov 2026: "Honey Malawi Suppliers,
+    Trade & Prices | Market Overview 2026" from Tridge, "Honey in Saudi Arabia Trade" from the OEC):
+    a product, a menu, a social post, a photo gallery, the advertising of a market study."""
     t, p = fold(title or ""), fold(publisher or "")
+    if (language or "")[:2] == "sr" and not _SR_STORY.search(t.replace("pcelinji proizvodi", " ")):
+        return True
     return bool(_SHOP_OUTLETS.search(p) or _SHOP_OUTLETS.search(t.rsplit(" - ", 1)[-1] if " - " in t else "")
                 or _SHOP_TITLES.search(t))
 
@@ -475,10 +483,33 @@ def is_shop_listing(title: str | None, publisher: str | None = None) -> bool:
 _SHOP_OUTLETS = re.compile(
     r"amazon|walmart|ebay|ubuy|daraz|lazada|shopee|etsy|alibaba|aliexpress|flipkart|target\.com|costco|instacart|"
     r"instagram|facebook|tiktok|youtube|pinterest|doordash|uber ?eats|grubhub|tripadvisor|yelp|rakuten|iherb|desertcart|"
-    r"tridge|observatory of economic complexity")
+    r"postjung|pantip|thrifty foods|price chopper|care to beauty|the honey colony|coffee roast|^noon$|"
+    r"tridge|observatory of economic complexity|grand view research|indexbox|mordor intelligence|imarc|research and markets")
 _SHOP_TITLES = re.compile(
-    r"\bbuy\b.{0,60}\bonline\b|\bat best price\b|\bpack of \d+|\b\d+(?:\.\d+)?[- ]?(?:oz|ounce|fl oz)\b|"
-    r"\bmenu (?:delivery|& prices)|\border .{0,40}\b(?:delivery|menu)\b|\b\d+ ?g\b\s*(?:\(|$)|#\w+")
+    r"\bbuy\b.{0,60}\bonline\b|^buy\b.{0,80}\d ?(?:g|kg|ml|l)\b|\bbest price\b|\bpack of \d+|"
+    r"\b\d+(?:\.\d+)?[- ]?(?:oz|ounce|fl oz)\b|\bmenu (?:delivery|& prices)|\border .{0,40}\b(?:delivery|menu)\b|"
+    r"\b\d+ ?g\b\s*(?:[(|]|$)|#\w+|\blipsticks?\b|\bhoney drink$|^galeri[ea]:|\bfotogaleri[ea]$")
+# In Serbian "med" is also "medical" (Dr sci. med.) and fills price lists, classified adverts and pharmacies
+# (first real run, 23 Dec 2026: half of 82 headlines): there a story also names bees, buying, trade or output.
+_SR_STORY = re.compile(
+    r"(?<!\w)(?:pcel\w*|kosnic\w*|otkup\w*|izvoz\w*|izvez\w*|uvoz\w*|uvez\w*|proizvodn\w*|proizvodac\w*|prinos\w*|"
+    r"trzist\w*|trzisn\w*|ton[ae]|kilogram\w*|kosta|cen[aeu] meda|poskup\w*|pojeftin\w*|falsifik\w*|lazn\w*|"
+    r"пчел\w*|кошниц\w*|откуп\w*|извоз\w*|извез\w*|увоз\w*|производњ\w*|тржишт\w*|тон[ае]|цен[ауе] меда|фалсифик\w*)(?!\w)")
+
+# A newspaper that moves its archive gives every old story the day of the move, and Google News repeats
+# that date (seen 23 Dec 2026 with the East African papers of one group: 25 stories of the Daily Monitor on
+# one day, "Tanzania Honey Show 2024" dated June 2026). Their real date is unknown: they are left out.
+# Yeni Safak gave one story of July 2018 ("Turkey exports honey to 33 countries in first 6 months") a new date.
+_ARCHIVE_MOVES = frozenset({("Daily Monitor", date(2026, 6, 4)), ("Daily Nation", date(2026, 6, 5)),
+                            ("The Citizen", date(2026, 6, 6)), ("www.thecitizen.co.tz", date(2026, 6, 6)),
+                            ("Yeni Safak English", date(2026, 12, 20))})
+ARCHIVE_MOVE_STORIES = 6        # a monthly dates the articles of an issue alike too: four at most so far
+
+
+def archive_moves(stories: Iterable[tuple[str | None, datetime | None]]) -> set[tuple[str | None, datetime | None]]:
+    """Which (outlet, publication instant) of `stories` are the date of a move, not of the story."""
+    return {(outlet, when) for (outlet, when), n in Counter(stories).items() if outlet and when and (
+        n >= ARCHIVE_MOVE_STORIES or (outlet, when.date()) in _ARCHIVE_MOVES)}
 # Words that are honey in one language and something else in another: counted only in items of
 # their own language (the feed's or the item's declared language).
 #   "med" (Serbian, Croatian, Bosnian, Slovenian, Czech, Slovak) is "medical" elsewhere; "meda" and
@@ -492,6 +523,11 @@ _GATE_LANGUAGE_ONLY: list[tuple[tuple[str, ...], re.Pattern]] = [
     (("pl",), _words([r"pasiek\w*", r"pasiecz\w*"])),
     (("sq",), _words([r"mjalt\w*", r"bletar\w*", r"blet[eë]t?"])),
 ]
+# Bulgarian "мед" is honey and also copper ("злато и мед", "цената на медта"): a story with mining or
+# metal-market words is about copper unless it names bees, hives or beekeepers.
+_BG_COPPER = _fwords([r"медта", r"меден", r"медн[аио]\w*", r"злато\w*", r"сребро\w*", r"руд[аи]\w*", r"рудни\w*",
+                     r"находищ\w*", r"сондаж\w*", r"метал\w*", r"кабел\w*", r"тръб[аи]\w*", r"фючърс\w*", r"lme"])
+_BG_BEES = _fwords([r"пчел\w*", r"кошер\w*", r"пчелн\w*", r"нектар\w*"])
 # Portuguese "mel" is a name elsewhere (Mel Gibson): bare "mel" only in Portuguese items,
 # otherwise only in unmistakable Portuguese phrases.
 _GATE_MEL_PT = _words([r"mel"])
@@ -517,10 +553,12 @@ def honey_terms(text: str, language: str | None = None) -> list[str]:
     found += [m.group(0) for m in _GATE_HU_RAW.finditer(unicodedata.normalize("NFC", text or "").lower())]
     raw = unicodedata.normalize("NFC", text or "")
     found += [m.group(0) for m in _GATE_ASIA_RAW.finditer(raw)]
-    if _TH_HONEY in raw and _TH_SECTOR.search(raw):
+    if _TH_HONEY in raw.replace(_TH_NAME, " ") and _TH_SECTOR.search(raw):
         found.append(_TH_HONEY)
     if (language or "")[:2] == "ja" and found and (not _JA_SECTOR.search(raw) or (_JA_SHOP.search(raw) and not _JA_MARKET.search(raw))):
         return []           # Japanese shop news about honey products
+    if (language or "")[:2] == "bg" and _BG_COPPER.search(t) and not _BG_BEES.search(t):
+        return []           # copper
     for languages, rx in _GATE_LANGUAGE_ONLY:
         if (language or "")[:2] in languages:
             found += [m.group(0) for m in rx.finditer(t)]
@@ -561,10 +599,16 @@ TOPICS: dict[str, dict] = {
                   r"cen[ayeę] miodu", r"cen[ay] skupu", r"skup\w* miodu", r"cen[ayu] medu", r"vykupn\w* cen\w*",
                   r"honingprij\w*", r"prijzen", r"priser", r"priset", r"prisen", r"honungspris\w*", r"honningpris\w*",
                   r"hinta", r"hinnat", r"hintoj\w*", r"hunajan hint\w*", r"τιμη", r"τιμες", r"τιμων",
-                  r"цени\w*", r"изкупн\w* цен\w*", r"kain[aosu]\w*", r"cijen\w*"],
-        "raw": [(r"\d\s*(?:€|eur|euros?|usd|us\$|\$|dollars?|dolares|cents?|centavos|pesos|reais|r\$)?\s*"
-                 r"(?:/|per|al|el|por|pro|a)\s*(?:kg|kilo\w*|chilo\w*|lbs?|libbr\w*|libras?|pound|tonn?e?s?\b|"
-                 r"tonnellat\w*|tonelad\w*)"),
+                  r"цени\w*", r"изкупн\w* цен\w*", r"kain[aosu]\w*", r"cijen\w*",
+                  # the national-language searches of 23 Dec 2026: Bulgarian (bought at, cost price), Serbian,
+                  # Czech / Slovak (prices of honey, got dearer / cheaper), Romanian, Lithuanian, Norwegian
+                  r"изкупува\w*", r"себестойност\w*", r"поскъп\w*", r"поевтин\w*", r"otkuplj\w*", r"po kojoj ceni",
+                  r"cen(?:u|y|ach) med[ue]?", r"ceny", r"cenach", r"zdraz\w*", r"zlevn\w*", r"zlacn\w*", r"vykup\w*",
+                  r"pretului", r"scumpi\w*", r"iefti\w*", r"kainuo\w*", r"prisfall\w*", r"prisokning\w*"],
+        "raw": [(r"\d\s*(?:€|eur|euros?|usd|us\$|\$|dollars?|dolares|cents?|centavos|pesos|reais|r\$|"
+                 r"евро|евра|evra|лв|лева|грн|гривень|гривен|kc|zl|lei|леи|kr|dinar\w*|динар\w*)?\.?\s*"
+                 r"(?:/|per|al|el|por|pro|a|za|за)\s*(?:kg|kilo\w*|chilo\w*|lbs?|libbr\w*|libras?|pound|tonn?e?s?\b|"
+                 r"tonnellat\w*|tonelad\w*|кг|кіло\w*|кило\w*|тон\w*|літр\w*|литър\w*)"),
                 r"价|價|跌|涨|漲"],   # Chinese: price, fall, rise (no word boundaries in CJK)
     },
     "production": {
@@ -575,7 +619,11 @@ TOPICS: dict[str, dict] = {
                   r"colheitas?", r"safra", r"ernte\w*", r"produktion", r"honigernte", r"forecasts?", r"outlook",
                   r"previsioni", r"stime", r"stima", r"estimac\w*", r"estimates?",
                   r"врожа\w*", r"урожа\w*", r"виробництв\w*", r"производств\w*", r"proizvodnj\w*",
-                  r"производњ\w*"],
+                  r"производњ\w*",
+                  # Bulgarian, Serbian, Czech / Slovak, Romanian, Baltic, Finnish, Norwegian
+                  r"добив\w*", r"реколт\w*", r"prinos\w*", r"produkc[ei]\w*", r"urod[auy]", r"medobrani\w*",
+                  r"producti[ae]\w*", r"recolt\w*", r"derli\w*", r"medus raz\w*", r"tuotan\w*", r"hunajasa[dt]\w*",
+                  r"avling\w*", r"\w*produksjon\w*"],
         "raw": [r"产量|產量|减产|減產|增产|增產"],
     },
     "trade": {
@@ -608,7 +656,10 @@ TOPICS: dict[str, dict] = {
                   r"mislabel\w*", r"nmr", r"irms", r"c4 sugars?", r"exogenous sugars?",
                   r"zuccheri (?:esogeni|aggiunti)", r"from the hives", r"honey laundering", r"transshipp\w*",
                   r"circumvent\w*", r"triangulat\w*", r"verfalsch\w*", r"gepanscht\w*", r"pansch\w*",
-                  r"фальсиф\w*", r"підроб\w*", r"поддел\w*", r"falsifik\w*"],
+                  r"фальсиф\w*", r"підроб\w*", r"поддел\w*", r"falsifik\w*",
+                  # Bulgarian, Serbian, Czech / Slovak, Polish, Baltic, Norwegian
+                  r"фалшив\w*", r"lazn\w* med\w*", r"falsov\w*", r"pancov\w*", r"nepancov\w*", r"falszow\w*",
+                  r"klasto[tc]\w*", r"viltot\w*", r"\w*juks\w*", r"spedd ut"],
         "raw": [r"掺假|摻假|造假|假蜂蜜"],
     },
     "quality": {
@@ -734,7 +785,8 @@ _BULK = _words([r"bulk", r"sfuso", r"all'ingrosso", r"ingrosso", r"wholesale", r
                 r"tonnellat[ae]", r"toneladas?", r"tonnen", r"packers?", r"importers?", r"exporters?",
                 r"importator[ei]", r"esportator[ei]", r"exportador(?:es)?", r"importador(?:es)?", r"fob", r"cif",
                 r"cfr", r"trade data", r"customs data", r"per (?:kg|kilo|pound|lb)", r"al (?:kg|chilo)",
-                r"por kilo", r"el kilo", r"тонн\w*", r"тон"])
+                r"por kilo", r"el kilo", r"тонн\w*", r"тон",
+                r"\d+ (?:de )?tone", r"ton[ae] meda"])     # Romanian, Serbian/Croatian: "tone" alone is also English
 _BULK_RAW = re.compile(r"吨|噸")   # Chinese: tonne(s)
 _EU_FOLDED = _fwords([r"european union", r"unione europea", r"union europea", r"uniao europeia",
                       r"europaische union", r"european commission", r"commissione europea", r"comision europea",
@@ -771,7 +823,7 @@ _EXTRA_COUNTRY_KEYWORDS: dict[str, list[str]] = {
     "SRB": ["serba", "serbi", "serbien"],
     "TUR": ["turca", "turchi", "turquia", "turkei"],
     "ITA": ["italiani", "italiane", "italien"],
-    "POL": ["polacco", "polacca", "polen"],
+    "POL": ["polacco", "polacca", "polen"],      # "polen" only capitalised: see _CASE_SENSITIVE
     "NZL": ["neuseeland", "nueva zelanda"],
     "CAN": ["canadesi", "kanada"],
     "AUS": ["australiani", "australien"],
@@ -781,7 +833,7 @@ _EXTRA_COUNTRY_KEYWORDS: dict[str, list[str]] = {
 # origins and markets that matter, as regex fragments. Folded at compile time like the text
 # (й -> и, ї -> і, ё -> е) and matched on word boundaries (Python's \w is Unicode).
 _COUNTRY_STEMS: dict[str, list[str]] = {
-    "UKR": [r"україн\w*", r"украин\w*", r"украјин\w*", r"ukrajin\w*"],
+    "UKR": [r"україн\w*", r"украин\w*", r"украјин\w*", r"ukrajin\w*", r"ukrain\w*"],     # Polish "z Ukrainy"
     "CHN": [r"кита[йїюяєе]\w*"],
     "USA": [r"сша", r"сполучен\w* штат\w*", r"соединенн\w* штат\w*"],   # not Serbian "САД": "сад" = garden
     "ARG": [r"аргентин\w*"],
@@ -825,13 +877,34 @@ _CJK_COUNTRIES: dict[str, str] = {
     "AUS": r"澳大利亚|澳大利亞|澳洲",
     "THA": r"泰国|泰國",
     "JPN": r"日本",
+    "CHL": r"智利(?!用)",                 # not 人工智 + 利用, 明智 + 利用
+    "MMR": r"缅甸|緬甸",
+    "CUB": r"古巴(?!比)",                 # not Babylon
+    "PER": r"秘鲁|秘魯",
+    "GBR": r"英国|英國",
+    "NLD": r"荷兰|荷蘭",
+    "BEL": r"比利时|比利時",
+    "BGR": r"保加利亚|保加利亞",
+    "GRC": r"希腊|希臘",
+    "MDA": r"摩尔多瓦|摩爾多瓦",
+    "KAZ": r"哈萨克斯坦|哈薩克",
+    "KGZ": r"吉尔吉斯|吉爾吉斯",
+    "SAU": r"沙特|沙烏地",
+    "ARE": r"阿联酋|阿聯酋",
+    "KOR": r"韩国|韓國",
+    "MYS": r"马来西亚|馬來西亞",
+    "SGP": r"新加坡",
+    "IDN": r"印度尼西亚|印度尼西亞|印尼",
+    "ETH": r"埃塞俄比亚|衣索比亞",
+    "ZAF": r"(?<!越)南非",                # not 越南 + 非
 }
 # Keywords that are also ordinary words: only counted when capitalised in the original text.
-_CASE_SENSITIVE = {"turkey": "Turkey", "chile": "Chile", "polish": "Polish"}
+_CASE_SENSITIVE = {"turkey": "Turkey", "chile": "Chile", "polish": "Polish", "polen": "Polen"}
 # Phrases removed before country matching (food, US states, idioms).
 _COUNTRY_EXCLUSIONS = _words([
     # Republika Srpska is part of Bosnia and Herzegovina, not Serbia ("pčelari u Srpskoj")
     r"republi\w+ srpsk\w+", r"(?:u|iz) srpsk(?:oj|e)", r"републи\w+ српск\w+", r"(?:у|из) српск(?:ој|е)",
+    r"(?:y|e|o|el|del) polen", r"polen (?:de|y|e|apicola)",       # Spanish: pollen, not German "Polen"
     r"new mexico", r"french (?:toast|fries|dressing|press)", r"greek yog(?:h)?urts?", r"yogurt greco",
     r"(?:honey[- ]?)?(?:glazed|roast(?:ed)?|smoked|ground|thanksgiving) turkey",
     r"turkey (?:breast|sandwich\w*|recipe\w*|dinner|meatballs?|burgers?)",
@@ -871,7 +944,8 @@ def _compile_countries() -> dict[str, re.Pattern]:
 _COUNTRY_RX = _compile_countries()
 _CJK_COUNTRY_RX = {iso3: re.compile(p) for iso3, p in _CJK_COUNTRIES.items()}
 _CASE_SENSITIVE_OWNER = {
-    kw: iso3 for iso3, kws in COUNTRY_KEYWORDS.items() for kw in kws if kw in _CASE_SENSITIVE
+    kw: iso3 for words in (COUNTRY_KEYWORDS, _EXTRA_COUNTRY_KEYWORDS) for iso3, kws in words.items()
+    for kw in kws if kw in _CASE_SENSITIVE
 }
 
 
@@ -972,17 +1046,26 @@ class Analysis:
         return bool(self.honey_terms)
 
 
+def _own_trade(text: str, countries: list[str], topics: Iterable[str]) -> bool:
+    """A story about trade between another country and one the company sells in ("Moldova will export 700
+    tonnes of honey to Italy"): worth as much as one about an origin of interest. The market has to be
+    named by the text itself, not only be the country of the feed."""
+    return bool(set(topics) & set(TRADE_TOPICS) and set(tag_countries(text)) & set(HOME_MARKETS)
+                and set(countries) - set(HOME_MARKETS))
+
+
 def analyse(title: str, snippet: str | None = None, *, language: str | None = None,
             reliability: str | None = None, home_country: str | None = None) -> Analysis:
     """Gate + tags + relevance for a headline/excerpt pair (pure function).
 
     `home_country` (ISO3): the country a national honey-sector feed writes about. Its items
     rarely name their own country ("la miel", "el sector apícola"), so the feed's country is
-    added to the tags, after the countries the text itself names."""
+    added to the tags, after the countries the text itself names. Not to a story in Chinese that
+    names others: the papers of New Zealand, Thailand and Myanmar in Chinese write about theirs."""
     text = f"{title}\n{snippet or ''}"
     terms = honey_terms(text, language)
     countries = tag_countries(text)
-    if home_country and home_country not in countries:
+    if home_country and home_country not in countries and not (language == "zh" and countries):
         countries.append(home_country)
     topic_strength = tag_topics(title, snippet)
     topics = [k for k in TOPICS if k in topic_strength]
@@ -1002,7 +1085,7 @@ def analyse(title: str, snippet: str | None = None, *, language: str | None = No
         score += min(20, 10 + 5 * (len(origins) - 1))
     markets = [c for c in countries if c in HOME_MARKETS]
     if markets:
-        score += 5
+        score += 10 if _own_trade(text, countries, topics) else 5
     folded = fold(text)
     eu = bool(_EU_FOLDED.search(folded) or _EU_CASED.search(text) or _EU_RAW.search(folded))
     if eu:
@@ -1113,15 +1196,33 @@ SAME_STORY_RATIO = 66            # looser than FUZZY_THRESHOLD: only to avoid sh
 SAME_STORY_DAYS = 4
 
 
-def same_story(title_norm_a: str, when_a: datetime | None, title_norm_b: str, when_b: datetime | None) -> bool:
-    """Two articles a reader would call the same story (two outlets reporting one press release in
-    different words). Used only to keep a short "most important" list varied: nothing is merged
-    or hidden elsewhere, and the stored duplicates (`find_original`) keep their stricter rule."""
-    if not title_norm_a or not title_norm_b:
+def told_at(a) -> datetime:
+    return a.published_at or a.collected_at
+
+
+def same_story(a, b) -> bool:
+    """Two articles (or rows with their columns) a reader would call the same story: two outlets reporting one
+    press release in different words, or the same few days' news of the same kind between the same two countries
+    ("Moldova will export 700 tonnes to Italy", "Moldovan honey for the Italian market"). Used only to keep a
+    short list varied: nothing is merged or hidden elsewhere, and the stored duplicates (`find_original`) keep
+    their stricter rule."""
+    if not a.title_norm or not b.title_norm or abs((told_at(a) - told_at(b)).days) > SAME_STORY_DAYS:
         return False
-    if when_a is not None and when_b is not None and abs((when_a - when_b).days) > SAME_STORY_DAYS:
-        return False
-    return fuzz.token_set_ratio(title_norm_a, title_norm_b) >= SAME_STORY_RATIO
+    if len(a.countries or []) > 1 and a.topics and (
+            set(a.countries) == set(b.countries or []) and set(a.topics) == set(b.topics or [])):
+        return True
+    return fuzz.token_set_ratio(a.title_norm, b.title_norm) >= SAME_STORY_RATIO
+
+
+def one_per_story(articles: Iterable, limit: int) -> list:
+    """The first `limit` of `articles` that tell different stories."""
+    chosen: list = []
+    for a in articles:
+        if len(chosen) >= limit:
+            break
+        if not any(same_story(a, c) for c in chosen):
+            chosen.append(a)
+    return chosen
 
 
 def importance(score: int | None, duplicate_count: int | None, when: datetime | None, now: datetime) -> float:
@@ -1303,3 +1404,64 @@ def ingest_article(
     session.add(article)
     session.flush()
     return article, outcome
+
+
+# Raise it when a rule above changes: at its next start the program judges the stored articles again, once
+# (`recheck_stored`).
+RULES_VERSION = 1
+RULES_SETTING = "news_rules_version"
+
+
+def recheck_stored(session: Session, *, force: bool = False) -> int:
+    """Remove the stored answers of the news searches that today's rules refuse (returns how many) and give
+    every other article today's countries, topics and score.
+
+    An item is otherwise judged only when it arrives: a product page or an old story with a false date
+    stored before its rule existed would stay on the News page for good."""
+    done = session.get(AppSetting, RULES_SETTING)
+    if done is not None and done.value == RULES_VERSION and not force:
+        return 0
+    answers: dict[int, list[NewsArticle]] = {}
+    for a in session.scalars(select(NewsArticle).where(NewsArticle.url.like("https://news.google.com/%"))):
+        answers.setdefault(a.source_id, []).append(a)
+    refused: list[NewsArticle] = []
+    for stories in answers.values():
+        moved = archive_moves((a.publisher, a.published_at) for a in stories)
+        refused += [a for a in stories if (a.publisher, a.published_at) in moved
+                    or is_shop_listing(a.title, a.publisher, a.language)
+                    or not is_honey_related(a.title, a.snippet, a.language)]
+    _remove(session, refused)
+    # pollen ("miel y polen") was read as Poland
+    for a in session.scalars(select(NewsArticle).where(NewsArticle.language == "es")):
+        if "POL" in (a.countries or []) and "POL" not in tag_countries(f"{a.title}\n{a.snippet or ''}"):
+            a.countries = [c for c in a.countries if c != "POL"] or None
+    for a, reliability in session.execute(select(NewsArticle, Source.reliability).join(Source)
+                                          .where(NewsArticle.is_demo.is_(False))):
+        named = tag_countries(f"{a.title}\n{a.snippet or ''}")
+        # a national feed's own country was added last where the text does not name it
+        home = next((c for c in reversed(a.countries or []) if c not in named), None)
+        now = analyse(a.title, a.snippet, language=a.language, reliability=reliability, home_country=home)
+        a.countries = now.countries + [c for c in a.countries or [] if c != home and c not in now.countries] or None
+        a.topics, a.relevance_score, a.relevance_reason = now.topics or None, now.score, now.reason
+    session.merge(AppSetting(key=RULES_SETTING, value=RULES_VERSION))
+    session.flush()
+    return len(refused)
+
+
+def _remove(session: Session, articles: list[NewsArticle]) -> None:
+    """Delete articles and their alerts. Where one was the first to tell a story, the next paper takes its place."""
+    ids = {a.id for a in articles}
+    for a in articles:
+        original = session.get(NewsArticle, a.duplicate_of_id) if a.duplicate_of_id else None
+        if original is not None:
+            original.duplicate_count = max(0, (original.duplicate_count or 0) - 1)
+            a.duplicate_of_id = None
+        others = [d for d in session.scalars(select(NewsArticle).where(NewsArticle.duplicate_of_id == a.id)
+                                             .order_by(NewsArticle.id)) if d.id not in ids]
+        if others:
+            others[0].duplicate_of_id, others[0].duplicate_count = None, len(others) - 1
+            for d in others[1:]:
+                d.duplicate_of_id = others[0].id
+    session.flush()
+    session.execute(delete(AlertEvent).where(AlertEvent.ref_type == "news", AlertEvent.ref_id.in_(ids)))
+    session.execute(delete(NewsArticle).where(NewsArticle.id.in_(ids)))

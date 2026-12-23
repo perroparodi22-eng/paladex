@@ -17,6 +17,8 @@ Rules enforced here (see docs/DEVELOPING.md):
   average (`weighting="simple"`). A weekly row counts in the month of its ISO Thursday.
 * Rows of different period granularity (monthly vs quarterly vs annual) are separate series:
   an annual figure is never averaged with its own months.
+* So are the honeys a source lists apart under a kind that does not name them ("other", honeydew:
+  `honey_key`): rhododendron at 8.00 and high-mountain wildflower at 7.25 are never "other" at 7.63.
 * Disagreement between sources (>10% for the same origin/variety/colour/organic/type/market/
   period, one like-for-like line per source) is reported, not resolved.
 * `compare` keeps markets apart (one bar per origin or variety AND market), never averages an
@@ -47,8 +49,9 @@ from sqlalchemy.orm import Session, defer
 from ..db import get_db
 from ..enums import DataStatus, PriceType
 from ..models import Country, PriceObservation, Source
-from ..reference.countries import PRIORITY_ISO3
+from ..reference.countries import EU_MEMBERS, PRIORITY_ISO3
 from ..reference.varieties import LABELS as VARIETY_LABELS
+from ..reference.varieties import SEVERAL_HONEYS, honey_key, honey_name
 from ..services.corrections import briefs_by_id, newest_brief, row_correction
 from .common import demo_clause, get_setting, iso, json_response, source_brief
 from .memo import cached
@@ -86,10 +89,6 @@ PRICE_TYPES = [p.value for p in PriceType]
 UNIT_VALUE_TYPES = frozenset({PriceType.IMPORT_UNIT_VALUE.value, PriceType.EXPORT_UNIT_VALUE.value})
 # Aggregate areas used as market (or origin) and what they cover. `compare` never averages an
 # aggregate with its own members (EU27 unit value + Italy's + Germany's would count Italy twice).
-EU27_MEMBERS = frozenset({
-    "AUT", "BEL", "BGR", "HRV", "CYP", "CZE", "DNK", "EST", "FIN", "FRA", "DEU", "GRC", "HUN", "IRL",
-    "ITA", "LVA", "LTU", "LUX", "MLT", "NLD", "POL", "PRT", "ROU", "SVK", "SVN", "ESP", "SWE",
-})
 AGGREGATE_AREAS = frozenset({"EU27", "EU28", "EXTRA_EU", "INTRA_EU", "WLD"})
 # Columns the series/latest/compare/discrepancy builders never read (about 20% of load time).
 _UNUSED_COLUMNS = (defer(M.extra), defer(M.notes), defer(M.value_hash), defer(M.series_key))
@@ -102,11 +101,11 @@ def _is_member(code: str | None, aggregate: str | None) -> bool:
     if not code or code in AGGREGATE_AREAS or aggregate not in AGGREGATE_AREAS:
         return False
     if aggregate in ("EU27", "INTRA_EU"):
-        return code in EU27_MEMBERS
+        return code in EU_MEMBERS
     if aggregate == "EU28":
-        return code in EU27_MEMBERS or code == "GBR"
+        return code in EU_MEMBERS or code == "GBR"
     if aggregate == "EXTRA_EU":
-        return code not in EU27_MEMBERS
+        return code not in EU_MEMBERS
     return True     # WLD covers every country
 
 
@@ -483,30 +482,35 @@ def _row_item(r: PriceObservation, currency: Currency, briefs: dict[int, dict] |
 def series_key(r: PriceObservation, currency: Currency) -> tuple:
     # market_location keeps apart prices that differ only by state/province (e.g. USDA producer
     # prices: origin = market = USA for every state), as in overview.py and countries.py.
-    key = (r.source_id, r.price_type, r.origin_iso3, r.market_iso3, r.market_location, r.variety, r.color_grade,
-           r.terms, bool(r.organic))
-    bf = _base_freq(r.frequency)
-    if bf != "M":
+    return _series_key((r.source_id, r.price_type, r.origin_iso3, r.market_iso3, r.market_location, r.variety,
+                        r.color_grade, r.terms, bool(r.organic)), _base_freq(r.frequency),
+                       r.currency if currency == "ORIGINAL" else None, r.variety_raw)
+
+
+def _series_key(key: tuple, base_freq: str, currency: str | None, variety_raw: str | None) -> tuple:
+    """The parts every series has, then those only some have (the ids of the others do not change)."""
+    if base_freq != "M":
         # Annual / quarterly rows never merge with monthly ones (UN Comtrade publishes both for one
         # pair): an annual figure averaged with its own months is not a price. Monthly-based series
         # (D, W, irregular, M) keep their ids.
-        key += (bf,)
-    return key + ((r.currency,) if currency == "ORIGINAL" else ())
+        key += (base_freq,)
+    if currency:
+        key += (currency,)
+    honey = honey_key(key[5], variety_raw)
+    return key + ((honey,) if honey else ())
 
 
 def _series_key_sql(currency: Currency) -> list:
     """SQL expressions of `series_key`, in the same order (used to bound queries per series)."""
     cols = [M.source_id, M.price_type, M.origin_iso3, M.market_iso3, M.market_location, M.variety, M.color_grade,
-            M.terms, func.coalesce(M.organic, False), case((M.frequency == "Q", "Q"), (M.frequency == "A", "A"), else_="M")]
+            M.terms, func.coalesce(M.organic, False), case((M.frequency == "Q", "Q"), (M.frequency == "A", "A"), else_="M"),
+            case((M.variety.in_(SEVERAL_HONEYS), M.variety_raw))]
     return cols + ([M.currency] if currency == "ORIGINAL" else [])
 
 
 def _key_from_sql(row, currency: Currency) -> tuple:
     """`series_key` rebuilt from a row of `_series_key_sql` columns."""
-    key = tuple(row[:8]) + (bool(row[8]),)
-    if row[9] != "M":
-        key += (row[9],)
-    return key + ((row[10],) if currency == "ORIGINAL" else ())
+    return _series_key(tuple(row[:8]) + (bool(row[8]),), row[9], row[11] if currency == "ORIGINAL" else None, row[10])
 
 
 def series_id(key: tuple) -> str:
@@ -751,8 +755,8 @@ def _sources_summary(series: list[dict]) -> list[dict]:
 
 def find_discrepancies(db: Session, rows: list[PriceObservation], currency: Currency,
                        threshold: float = DISCREPANCY_THRESHOLD) -> list[dict]:
-    """Same origin, variety, colour, organic status, price type, market and period from >= 2
-    sources differing > threshold.
+    """Same origin, variety (the same honey: `honey_key`), colour, organic status, price type, market
+    and period from >= 2 sources differing > threshold.
 
     Like for like only: within one source, rows of different lines (`terms`: a total and its
     HTS-10 sub-lines, drums vs buckets ...) are never averaged together. Each source contributes
@@ -770,7 +774,8 @@ def find_discrepancies(db: Session, rows: list[PriceObservation], currency: Curr
         lambda: defaultdict(lambda: defaultdict(list)))
     for r in rows:
         label = bucket_label(_bucket_date(r), _base_freq(r.frequency))
-        gk = (r.price_type, r.origin_iso3, r.variety, r.color_grade, bool(r.organic), r.market_iso3, label, r.is_demo)
+        gk = (r.price_type, r.origin_iso3, r.variety, r.color_grade, bool(r.organic), r.market_iso3, label, r.is_demo,
+              honey_key(r.variety, r.variety_raw))
         groups[gk][r.source_id][r.terms].append(r)
 
     def line_value(rs: list[PriceObservation]) -> tuple[float | None, int, str]:
@@ -786,9 +791,10 @@ def find_discrepancies(db: Session, rows: list[PriceObservation], currency: Curr
         return (full, sum(vols) if full else 0.0, _is_total_line(terms), len(rs), terms or "")  # type: ignore[arg-type]
 
     out = []
-    for (pt, origin, variety, color, organic, market, label, demo), by_src in groups.items():
+    for (pt, origin, variety, color, organic, market, label, demo, _), by_src in groups.items():
         if len(by_src) < 2:
             continue
+        raw = next(r.variety_raw for lines in by_src.values() for rs in lines.values() for r in rs)
         # an HTS-10 line is compared with the same line of another source, never with a heading total
         by_line: dict[str | None, list[dict]] = defaultdict(list)
         for sid, lines in by_src.items():
@@ -825,8 +831,9 @@ def find_discrepancies(db: Session, rows: list[PriceObservation], currency: Curr
                 continue
             entries.sort(key=lambda e: e["value"])
             out.append({
-                "price_type": pt, "origin_iso3": origin, "variety": variety, "color_grade": color, "organic": organic,
-                "market_iso3": market, "period_label": label, "currency": cmp_ccy, "unit": "kg",
+                "price_type": pt, "origin_iso3": origin, "variety": variety, "variety_raw": honey_name(variety, raw),
+                "color_grade": color, "organic": organic, "market_iso3": market,
+                "period_label": label, "currency": cmp_ccy, "unit": "kg",
                 "min": lo, "max": hi, "spread_pct": round((hi - lo) / lo * 100, 1),
                 "threshold_pct": round(threshold * 100), "is_demo": demo, "entries": entries,
             })
@@ -875,10 +882,12 @@ def _series_index(db: Session, f: PriceFilters, currency: Currency) -> dict[str,
     demo = func.max(case((M.is_demo.is_(True), 1), else_=0))
     out = {}
     for row in db.execute(apply_filters(select(*cols, newest, demo), f, db).group_by(*cols)):
-        key = _key_from_sql(row, currency)
+        sid = series_id(_key_from_sql(row, currency))
         last = row[-2] if isinstance(row[-2], date) else date.fromisoformat(str(row[-2])[:10])
-        out[series_id(key)] = {"source_id": row[0], "origin_iso3": row[2], "market_iso3": row[3], "variety": row[5],
-                               "is_demo": bool(row[-1]), "last_period": bucket(last, row[9])[0]}
+        label = bucket(last, row[9])[0]
+        if sid not in out or out[sid]["last_period"] < label:       # one honey written in two ways: two rows here
+            out[sid] = {"source_id": row[0], "origin_iso3": row[2], "market_iso3": row[3], "variety": row[5],
+                        "is_demo": bool(row[-1]), "last_period": label}
     return out
 
 
@@ -965,7 +974,7 @@ def series(
     db: Session = Depends(get_db),
 ):
     """Time series for ONE price type, one line per (source, origin, market, market location, variety, colour,
-    terms, organic, and period granularity when coarser than monthly).
+    terms, organic, period granularity when coarser than monthly, and `honey_key`).
 
     Every series comes with its identity, provenance, freshness and newest value (`last_value`).
     Points come for every series in a view of up to SERIES_ALL_POINTS_MAX_ROWS observations; in a
@@ -1200,7 +1209,7 @@ def compare(
             continue
         p = in_win[-1]
         comps.append({
-            "series_id": s["id"], "origin_iso3": s["origin_iso3"], "variety": s["variety"],
+            "series_id": s["id"], "origin_iso3": s["origin_iso3"], "variety": s["variety"], "variety_raw": s["variety_raw"],
             "color_grade": s["color_grade"], "terms": s["terms"], "organic": s["organic"], "market_iso3": s["market_iso3"],
             "market_location": s["market_location"], "native_frequency": s["native_frequency"],
             "source": s["source"], "period_label": p["period_label"], "partial": p.get("partial", False),

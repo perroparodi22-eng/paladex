@@ -35,6 +35,7 @@ from ..models import (
     utcnow,
 )
 from ..reference.countries import PRIORITY_ISO3
+from ..reference.varieties import honey_key
 from ..services import news as news_service
 from ..services.corrections import row_correction
 from .common import demo_clause, iso
@@ -274,7 +275,7 @@ def prices_section(ctx: Ctx, iso3: str) -> dict:
     counts: dict[tuple, int] = defaultdict(int)
     for r in rows:
         k = (r.price_type, r.source_id, r.variety, r.market_iso3, r.market_location, r.color_grade, r.organic,
-             r.currency, r.unit, r.terms)
+             r.currency, r.unit, r.terms, honey_key(r.variety, r.variety_raw))
         counts[k] += 1
         if k not in latest:
             latest[k] = r
@@ -373,24 +374,15 @@ def news_highlights(ctx: Ctx, iso3: str) -> list[dict]:
 
     picked = trade(ctx.db.scalars(select(A).where(*base, _news_when() >= since)))
     picked.sort(key=lambda a: (-news_service.importance(a.relevance_score, a.duplicate_count,
-                                                         a.published_at or a.collected_at, now), -a.id))
+                                                         news_service.told_at(a), now), -a.id))
     if not picked:
         # Nothing in the period (a country whose honey trade is rarely written about): the latest
         # trade stories we hold, however old. Each line shows its own date, and the page says when
         # the newest article is not recent (`news.latest_at`).
         picked = trade(ctx.db.scalars(select(A).where(*base).order_by(_news_when().desc(), A.id.desc())
                                       .limit(NEWS_LIMIT * 4)))
-    chosen: list[NewsArticle] = []
-    for a in picked:
-        when = a.published_at or a.collected_at
-        # two outlets on the same story are one highlight: the second line is for another story
-        if any(news_service.same_story(a.title_norm or "", when, c.title_norm or "", c.published_at or c.collected_at)
-               for c in chosen):
-            continue
-        chosen.append(a)
-        if len(chosen) >= NEWS_HIGHLIGHTS:
-            break
-    return [_news_item(ctx, a) for a in chosen]
+    # two outlets on the same story are one highlight: the second line is for another story
+    return [_news_item(ctx, a) for a in news_service.one_per_story(picked, NEWS_HIGHLIGHTS)]
 
 
 def news_section(ctx: Ctx, iso3: str) -> dict:
@@ -475,7 +467,7 @@ def list_countries(db: Session = Depends(get_db)):
     production = cached(db, "countries.latest_production", (), lambda: latest_production(ctx))
 
     # Availability counts (one grouped query each, over every price and trade row: once per database state)
-    P, T, A, R, S = PriceObservation, TradeFlowObservation, NewsArticle, RegulationItem, ProductionStat
+    A, R = NewsArticle, RegulationItem
     price_counts, prod_counts, trade_rep, mirror = cached(db, "countries.availability", (), lambda: _availability(db))
 
     news_30d: dict[str, int] = defaultdict(int)

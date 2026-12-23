@@ -18,6 +18,14 @@ citation, excerpts.
 | `real_fr_pres_tariff_honey.json` | `conditions[term]=tariff (honey \| 0409)&conditions[type][]=PRESDOCU` | 0 results: no presidential document of the window names honey or 0409 in its searchable text (the tariff annexes are printed as images, `[GRAPHIC] [TIFF OMITTED]`). |
 | `real_fr_pres_tariff_noise.json` | `conditions[term]=tariff&conditions[type][]=PRESDOCU` (the search used before the fix, run on 4 Nov 2026 without `excerpts`) | **Trimmed** to 6 of the 112 results (Canada duties, the Russia/Iran sanctions act, the Brazil IEEPA order, the agricultural-products reciprocal-tariff order, beef); `next_page_url` set to null. Used to check that such documents are no longer stored. |
 
+Captured live on **23 December 2026** by `python -m paladex collect eurlex_honey`
+(`https://publications.europa.eu/webapi/rdf/sparql`, the collector's own two queries), unchanged:
+
+| File | Query | Notes |
+|---|---|---|
+| `real_cellar_title_2026-12-23.json` | acts whose English title has a word starting with "honey" (full-text index) | 8 rows, newest: Council Decision (EU) 2026/2543. |
+| `real_cellar_related_2026-12-23.json` | acts that amend, correct or are based on the watched ones | 23 rows; two corrigenda concern other languages only and have no English title. |
+
 ## RECONSTRUCTED fixtures (`fr_*`, `cellar_*`)
 
 The development sandbox could not reach `www.federalregister.gov` or `publications.europa.eu`

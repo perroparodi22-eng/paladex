@@ -186,9 +186,12 @@ def serialize_measure(m: TariffMeasure, src: Source | None) -> dict:
             "fill_pct": quota_fill_pct(m.quota_volume_kg, m.quota_balance_kg),
             "period_start": q.get("period_start"),
             "period_end": q.get("period_end"),
+            # in the first days of a year or quarter, until the source is read again
+            "ended": bool(q.get("period_end")) and q["period_end"] < date.today().isoformat(),
             "last_allocation_date": q.get("last_allocation_date"),
             "critical": q.get("critical"),
             "shared_by_group": q.get("shared_by_group"),
+            "next_period": q.get("next_period"),
             "note": q.get("note"),
         }
     return {

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -77,6 +77,8 @@ def cloud_db(db, tmp_path):
         # Series A: published, then revised by the publisher (two revisions, one chain).
         ingest.record(s, PriceObservation, source_id=usda, series_key="A", raw_document_id=raw.id, **_price("A", 2.10))
         ingest.record(s, PriceObservation, source_id=usda, series_key="A", **_price("A", 2.15))
+        # Series C: linked to the copy of its report kept there, by a number of that database.
+        ingest.record(s, PriceObservation, source_id=usda, series_key="C", **_price("C", 1.95, source_url="/api/reports/1/file"))
         # Series B: the local database will already hold it (with another value).
         ingest.record(s, PriceObservation, source_id=usda, series_key="B", **_price("B", 1.80, origin_iso3="BRA"))
         # A demo row must never be shipped.
@@ -125,7 +127,8 @@ def cloud_db(db, tmp_path):
         ])
         s.flush()
         first = NewsArticle(source_id=sid["news_ec_agri"], url="https://n/1", canonical_url="https://n/1",
-                            title="Honey market", title_norm="honey market", collected_at=COLLECTED)
+                            title="新西兰蜂蜜市场", title_norm="honey market", collected_at=COLLECTED, language="zh",
+                            countries=["NZL", "CHN"])
         s.add(first)
         s.flush()
         s.add(NewsArticle(source_id=sid["news_ec_agri"], url="https://n/2?utm=x", canonical_url="https://n/2",
@@ -149,7 +152,7 @@ def built(cloud_db, tmp_path, monkeypatch):
 
 def test_snapshot_ships_only_data_never_private_rows(built):
     out, meta = built
-    assert meta["counts"]["price_observations"] == 3          # A rev1 + rev2, B; not the demo row
+    assert meta["counts"]["price_observations"] == 4          # A rev1 + rev2, B, C; not the demo row
     assert meta["counts"]["trade_flows"] == 1 and meta["counts"]["production_stats"] == 1
     assert meta["counts"]["company_records"] == 1
     assert meta["counts"]["web_findings"] == 1
@@ -168,15 +171,15 @@ def test_snapshot_ships_only_data_never_private_rows(built):
     c.close()
 
 
-def test_import_keeps_provenance_history_and_local_data_wins(db, built):
+def test_import_keeps_provenance_history_and_newer_local_data(db, built):
     usda = db.scalars(select(Source).where(Source.key == "usda_honey_report")).one()
-    # The local database already holds series B (collected on this computer): it must win.
+    # The local database already holds series B, read here after the snapshot was built: it stays.
     ingest.record(db, PriceObservation, source_id=usda.id, series_key="B", **_price("B", 1.95, origin_iso3="BRA"))
     db.commit()
 
     res = starter.import_if_needed()
     assert res is not None
-    assert res["inserted"]["price_observations"] == 2 and res["kept_local"]["price_observations"] == 1
+    assert res["inserted"]["price_observations"] == 3 and res["kept_local"]["price_observations"] == 1
     db.expire_all()
 
     a = db.scalars(select(PriceObservation).where(PriceObservation.series_key == "A").order_by(PriceObservation.revision)).all()
@@ -186,6 +189,9 @@ def test_import_keeps_provenance_history_and_local_data_wins(db, built):
     assert all(r.collected_at == COLLECTED for r in a)         # original collection time kept
     assert all(r.raw_document_id is None for r in a)
     assert a[1].source_url == "https://www.ams.usda.gov/mnreports/fvmhoney.pdf" and a[1].published_at == date(2026, 10, 30)
+
+    c = db.scalars(select(PriceObservation).where(PriceObservation.series_key == "C")).one()
+    assert c.source_url == "https://r"                         # its report's own address: "/api/reports/1" is another here
 
     b = db.scalars(select(PriceObservation).where(PriceObservation.series_key == "B")).all()
     assert [r.price_value for r in b] == [1.95]                 # untouched local row, nothing added
@@ -207,6 +213,8 @@ def test_import_keeps_provenance_history_and_local_data_wins(db, built):
     assert finding.raw_document_id is None                       # the archived excerpt stays on the other machine
     news = {n.canonical_url: n for n in db.scalars(select(NewsArticle))}
     assert news["https://n/2"].duplicate_of_id == news["https://n/1"].id
+    # the snapshot was built before a rule changed: its stories get today's tags, as the ones stored here
+    assert news["https://n/1"].countries == ["NZL"]
 
     # Nothing private, nothing about the other machine's runs.
     assert db.scalar(select(SupplierQuote.id)) is None
@@ -220,6 +228,47 @@ def test_import_keeps_provenance_history_and_local_data_wins(db, built):
 
     stored = db.get(AppSetting, starter.SETTING_KEY).value
     assert stored["sha256"] == built[1]["sha256"] and stored["data_collected_until"] == "2026-11-04T20:35:12"
+
+
+def test_a_figure_read_later_by_the_snapshot_becomes_the_next_revision(db, built):
+    """An update of the program on a computer that was off for a while (figures last read in October)."""
+    P = PriceObservation
+    usda = db.scalars(select(Source).where(Source.key == "usda_honey_report")).one()
+    before = COLLECTED - timedelta(days=30)
+
+    def held(key: str, value: float, **over) -> None:
+        row = ingest.record(db, P, source_id=usda.id, series_key=key, **_price(key, value))[1]
+        for k, v in {"collected_at": before, "last_seen_at": before, **over}.items():
+            setattr(row, k, v)
+
+    def rows(key: str) -> list[P]:
+        return list(db.scalars(select(P).where(P.series_key == key).order_by(P.revision, P.id)))
+
+    def figures(key: str) -> list[tuple]:
+        return [(r.revision, r.price_value, r.is_current) for r in rows(key)]
+
+    held("A", 2.05)                                             # the source changed it twice since: 2.10, 2.15
+    held("B", 1.77, reliability="user")                         # corrected by a person: stays
+    held("C", 1.95, is_current=False)                           # withdrawn here, but published again since
+    db.commit()
+    res = starter.import_if_needed()
+    assert (res["inserted"]["price_observations"], res["revised"]["price_observations"]) == (2, 1)
+    db.expire_all()
+    assert figures("A") == [(1, 2.05, False), (2, 2.15, True)]
+    assert figures("B") == [(1, 1.77, True)]
+    assert figures("C") == [(1, 1.95, False), (2, 1.95, True)]
+    old, new = rows("A")
+    assert new.supersedes_id == old.id and new.collected_at == COLLECTED and new.source_id == usda.id
+    assert rows("C")[1].supersedes_id is None
+
+
+def test_a_figure_withdrawn_here_after_the_snapshot_read_it_does_not_come_back(db, built):
+    usda = db.scalars(select(Source).where(Source.key == "usda_honey_report")).one()
+    ingest.record(db, PriceObservation, source_id=usda.id, series_key="A", **_price("A", 2.15))[1].is_current = False
+    db.commit()
+    starter.import_if_needed()
+    db.expire_all()
+    assert [r.is_current for r in db.scalars(select(PriceObservation).where(PriceObservation.series_key == "A"))] == [False]
 
 
 def test_second_start_does_nothing_and_recollection_is_unchanged(db, built):
@@ -240,7 +289,7 @@ def test_merge_is_idempotent_even_without_the_version_marker(db, built):
     db.commit()
     res = starter.import_if_needed()                           # e.g. the marker was lost
     assert res is not None and sum(res["inserted"].values()) == 0
-    assert db.query(PriceObservation).count() == 3 and db.query(NewsArticle).count() == 2
+    assert db.query(PriceObservation).count() == 4 and db.query(NewsArticle).count() == 2
 
 
 def test_no_snapshot_or_corrupted_file_never_breaks_start_up(db, tmp_path, monkeypatch, built):
@@ -293,7 +342,7 @@ def test_snapshot_from_an_older_version_still_merges(db, built):
 
     res = starter.import_if_needed()
     assert res is not None and res["skipped"] == ["reports"]
-    assert res["inserted"]["price_observations"] == 3 and res["inserted"]["regulations"] == 1
+    assert res["inserted"]["price_observations"] == 4 and res["inserted"]["regulations"] == 1
     db.expire_all()
     assert {r.organic for r in db.scalars(select(PriceObservation))} == {False}
     assert db.scalar(select(Report.id)) is None

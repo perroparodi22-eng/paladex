@@ -12,8 +12,9 @@ Data rules enforced here (docs/DEVELOPING.md):
 * **One source per figure.** Two sources reporting the same reporter / flow / period are never
   summed or averaged. A ranking may show different sources on different rows; every row names
   its own. A time series is returned per source, so disagreement stays visible. For a complete
-  year, the reporter's own official statistics come first (`Ctx.is_national`); the others stay
-  listed as alternatives.
+  year, the reporter's own official statistics come first (`Ctx.own_statistics`: Eurostat for an
+  EU member), unless they lack the weight and another source has it; the others stay listed as
+  alternatives.
 * **Declared flows only.** A country's declared exports and what its customers declare as
   imports from it ("mirror data") differ (FOB vs CIF, timing, re-exports, confidential trade).
   They are never merged. The mirror view (`basis=mirror`) is a separate, labelled basis.
@@ -43,6 +44,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..enums import SourceKind
 from ..models import Country, Source, TradeFlowObservation
+from ..reference.countries import EU_MEMBERS
 from ..services.corrections import briefs_by_id
 from .common import demo_clause, freshness, iso, source_brief
 from .memo import cached
@@ -72,9 +74,9 @@ PARTIAL_COVERAGE = 0.6
 DISCREPANCY_THRESHOLD = 0.10
 # World total vs sum of partners: a gap above this share is shown as "not allocated".
 UNALLOCATED_MIN_SHARE = 0.005
-# Sources that store only a requested list of partners (Comext: ~20 main origins), so the gap
-# between their total and the partner sum is mostly partners never collected, not confidential trade.
-PARTIAL_PARTNER_SOURCES = frozenset({"eurostat_comext", "usda_fas_gats"})
+# Sources that store only a requested list of partners, so the gap between their total and the partner sum is
+# mostly partners never collected, not confidential trade. (So does Eurostat, only for the EU as a whole.)
+PARTIAL_PARTNER_SOURCES = frozenset({"usda_fas_gats"})
 # When a source declares no rhythm, judge freshness by the data's frequency.
 FREQ_MAX_AGE_DAYS = {"A": 550, "M": 75, "W": 21}
 
@@ -333,11 +335,14 @@ class Ctx:
             return {"name_it": AGGREGATES[iso3]["name_it"], "name_en": AGGREGATES[iso3]["name_en"]}
         return {"name_it": None, "name_en": None}
 
-    def is_national(self, c: Candidate) -> bool:
+    def own_statistics(self, reporter: str, sid: int) -> bool:
         """The reporter's own official statistics (INDEC for Argentina, Comex Stat for Brazil, the US
-        Census for the USA), as opposed to a global dataset that republishes them."""
-        src = self.source(c.source_id)
-        return bool(src and src.country_iso3 == c.reporter and src.reliability == "official")
+        Census for the USA, Eurostat for the members of the EU), as opposed to a global dataset that
+        republishes them."""
+        src = self.source(sid)
+        if src is None or src.reliability != "official":
+            return False
+        return src.country_iso3 == reporter or (src.key == "eurostat_comext" and reporter in EU_MEMBERS)
 
     def rank_key(self, c: Candidate) -> tuple:
         src = self.source(c.source_id)
@@ -345,9 +350,13 @@ class Ctx:
         pref = SOURCE_PREFERENCE.index(src.key) if src and src.key in SOURCE_PREFERENCE else len(SOURCE_PREFERENCE)
         # Official national sources first: a complete year (12 months) of the reporter's own statistics
         # beats a global dataset's annual figure, which can leave out what the country publishes (INDEC's
-        # confidential destinations: Argentina 2024 85,736 t against UN Comtrade's 78,375 t).
-        return (c.complete, c.complete and self.is_national(c), c.freq == "A", c.uses_world, -rel, -pref,
-                c.partners_count, c.periods)
+        # confidential destinations: Argentina 2024 85,736 t against UN Comtrade's 78,375 t) or keep a first
+        # estimate long after its correction (Italy's imports of 2025: 26,244 t at the UN since May 2026,
+        # 22,424 t at Eurostat; 2022-2024 are the same to the kilo in both). But a total with its weight beats
+        # one without: Uruguay's customs publish values only, Chile's gave gross weights alone for 2025, and
+        # the UN has the net weight that both countries sent it.
+        return (c.complete, c.total.kg is not None, c.complete and self.own_statistics(c.reporter, c.source_id),
+                c.freq == "A", c.uses_world, -rel, -pref, c.partners_count, c.periods)
 
     def providers(self, category: str | Iterable[str] = "trade", *, country: str | None = None,
                   prefer: Iterable[str] = (), country_first: bool = True) -> list[dict]:
@@ -996,7 +1005,8 @@ def partner_breakdown(ctx: Ctx, reporter: str, flow: str, year: int | None = Non
         if gap > UNALLOCATED_MIN_SHARE * pick.world.kg:
             gap_usd = (pick.world.usd_total - part_sum.usd_total) if pick.world.usd_total is not None and part_sum.usd_total is not None else None
             src = ctx.source(pick.source_id)
-            partial_list = bool(src and src.key in PARTIAL_PARTNER_SOURCES)
+            partial_list = bool(src and (src.key in PARTIAL_PARTNER_SOURCES
+                                         or src.key == "eurostat_comext" and reporter in AGGREGATE_REPORTERS))
             # Never claim the gap is confidential trade when the source only returns a requested
             # partner list: then it is mostly partners that were not collected.
             out["unallocated"] = {"net_weight_kg": _r(gap, 1), "usd_value": _r(gap_usd, 2),

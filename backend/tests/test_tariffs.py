@@ -574,6 +574,35 @@ def test_real_xi_rerun_is_unchanged_and_quota_draw_down_is_a_revision(db, run_wi
     assert [(r.revision, r.is_current, r.quota_balance_kg) for r in mex] == [(1, False, 25_179_990.0), (2, True, 24_000_000.0)]
 
 
+def test_real_xi_next_years_quotas_are_noted_and_not_an_error(db, run_with_routes, pin_today):
+    """In December the service already lists the quota measures of 1 January, and answers 404 when they
+    are asked for as of today (23 Dec 2026: 4311223 and 4318489). They are read as of their first day
+    and noted next to the current quota: nothing in force changes, and the run is complete."""
+    pin_today(date(2026, 12, 23))
+    listing = {XI_GOODS_QUOTAS: fx("real_xi_quota_search_0409000000_2026-12-23.json")}
+    gone = {XI_MEASURE + f"{sid}": (404, b'{"error": "not found"}', "application/json") for sid in (4311223, 4318489)}
+    first = run_with_routes("eu_tariff_xi", real_xi_routes(listing | gone))      # not readable at all: said, nothing retired
+    assert first["status"] == "partial" and any("4318489 could not be read" in w for w in first["warnings"])
+    db.expire_all()
+    before = {k: (r.id, r.revision) for k, r in _current(db, "eu_tariff_xi").items()}
+
+    future = {XI_MEASURE + rf"{sid}\?as_of=2027-01-01$": fx(f"real_xi_measure_{sid}_2027.json") for sid in (4311223, 4318489)}
+    res = run_with_routes("eu_tariff_xi", real_xi_routes(listing | future | gone))
+    assert res["status"] == "no_change" and not res["warnings"], res
+    db.expire_all()
+    rows = _current(db, "eu_tariff_xi")
+    assert {k: (r.id, r.revision) for k, r in rows.items()} == before            # no new duty, no revision
+    ukraine = _one(rows, "UKR", "trq_in")
+    assert (ukraine.quota_status, ukraine.quota_balance_kg) == ("exhausted", 0.0)
+    assert ukraine.extra["quota"]["next_period"] == {
+        "valid_from": "2027-01-01", "valid_to": "2027-12-31", "volume_kg": 35_000_000.0, "duty_text": "0.00 %",
+        "source_url": "https://www.trade-tariff.service.gov.uk/xi/api/v2/measures/4318489?as_of=2027-01-01"}
+    mercosur = _one(rows, "ARG", "trq_in").extra["quota"]["next_period"]         # a quarter at a time
+    assert (mercosur["volume_kg"], mercosur["valid_to"]) == (3_750_000.0, "2027-03-31")
+    assert "next_period" in _one(rows, "MEX", "trq_in").extra["quota"]
+    assert _one(rows, "MEX", "trq_in").extra["quota"]["next_period"] is None
+
+
 def test_real_xi_line_failure_stores_nothing(db, run_with_routes, pin_today):
     res = run_with_routes("eu_tariff_xi", real_xi_routes({XI_LEAF + "0409000010$": (500, b"upstream error")}))
     assert res["status"] == "failed" and "0409000010" in res["error"]

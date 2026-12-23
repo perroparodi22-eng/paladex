@@ -144,7 +144,7 @@ test('FAOSTAT 2024 is labelled as the latest FAO year while it is the newest fig
 })
 
 test('overview: the year so far comes before the latest full year', () => {
-  const side = (flow: 'import' | 'export', rows: YtdFigure[]) => ({ year: 2026, prev_year: 2025, flow, rows, count: rows.length + 3, is_demo: false })
+  const side = (flow: 'import' | 'export', rows: YtdFigure[]) => ({ year: 2026, prev_year: 2025, is_current_year: true, flow, rows, count: rows.length + 3, is_demo: false })
   const annualSide: TradeSide = {
     basis: 'world_rows', items: [{ iso3: 'USA', name: 'Stati Uniti', net_weight_kg: 254_926_000, usd_value: null, unit_value_usd_per_kg: null, prev_net_weight_kg: null, yoy_pct: 27.9, partners_count: null, is_demo: false, data_status: 'published', link: '/paesi/USA' }],
     count: 1, published_at: null, updated_at: null, is_demo: false, data_status: 'published', source_url: null, source: FAO, period_label: '2024',
@@ -166,4 +166,10 @@ test('overview: the year so far comes before the latest full year', () => {
   const en = show(<TradeHighlights block={block} />, 'en')
   assert.match(en, /2026 so far monthly customs data · change on the same months of 2025/)
   assert.match(en, /Latest full year: 2024/)
+  // January: the list is still about the year just ended, so it is not "so far"
+  const january = { ...block, ytd: { importers: { ...block.ytd!.importers!, is_current_year: false } } }
+  const past = show(<TradeHighlights block={january} />)
+  assert.match(past, /2026 dati doganali mensili · variazione sugli stessi mesi del 2025/)
+  assert.doesNotMatch(past, /2026 finora/)
+  assert.match(past, /Nessun dato mensile per il 2026/)
 })

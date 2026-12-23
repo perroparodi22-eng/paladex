@@ -72,14 +72,14 @@ function PriceLine({ r, p }: { r: PriceRow; p: CountryProfile }) {
   const { t, lang } = useI18n()
   const { variety, country, priceType } = useLabels()
   // the number is the button: tap it and type the right one (the price as published, in its own unit)
-  const figure = priceFigure(r, [countryName(p.country, lang), priceType(r.price_type), variety(r.variety),
+  const figure = priceFigure(r, [countryName(p.country, lang), priceType(r.price_type), variety(r.variety, r.variety_raw),
     r.market_iso3 ? country(r.market_iso3) : null, fmtPeriod(r.period_label, lang)].filter(Boolean).join(' · '), p.country.iso3)
   const range = r.price_low !== null && r.price_high !== null && r.price_low !== r.price_high
     ? `${fmtNumber(r.price_low, lang, 2)}–${fmtNumber(r.price_high, lang, 2)}` : null
   return (
     <tr>
       <td>
-        {variety(r.variety)}
+        {variety(r.variety, r.variety_raw)}
         {r.organic && <span className="ml-1.5"><Badge tone="forest">{t('countries.prices.organic')}</Badge></span>}
         {r.color_grade && <div className="text-[0.78rem] text-muted">{colorLabel(r.color_grade, t)}</div>}
       </td>
@@ -204,6 +204,7 @@ export function ProfileNews({ p, compact = false, className }: { p: CountryProfi
 
 export function ProfileRegulations({ p }: { p: CountryProfile }) {
   const { t, lang } = useI18n()
+  const { docType, issuer } = useLabels()
   const d = p.regulations
   return (
     <Panel title={t('countries.reg.title')} eyebrow={t('countries.reg.eyebrow')} className="min-w-0"
@@ -221,8 +222,8 @@ export function ProfileRegulations({ p }: { p: CountryProfile }) {
                 </a>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.8rem] text-muted">
                   {r.is_demo && <DemoBadge />}
-                  <Badge tone="outline">{r.jurisdiction}</Badge>
-                  <span>{r.doc_type}</span>
+                  <Badge tone="outline">{issuer(r.jurisdiction)}</Badge>
+                  <span>{docType(r.doc_type)}</span>
                   <span className="num">· {r.reference}</span>
                   {r.published_at && <span>· {fmtDate(r.published_at, lang)}</span>}
                   {r.effective_date && <span>· {t('countries.reg.effective', { d: fmtDate(r.effective_date, lang) })}</span>}

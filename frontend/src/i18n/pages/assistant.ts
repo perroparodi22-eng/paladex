@@ -40,7 +40,6 @@ const it = {
   'turn.question': 'Domanda',
   'turn.fromHistory': 'dalla cronologia',
   'turn.remove': 'Togli dalla pagina',
-  'turn.retry': 'Riprova',
 
   // the answer
   'answer.ai': 'Risposta scritta dall\'IA',
@@ -52,12 +51,10 @@ const it = {
   'answer.insufficient': 'Dati insufficienti',
   'answer.checks': 'Controllo automatico: {kept} frasi verificate sui dati citati.',
   'answer.checksDropped': 'Controllo automatico: {kept} frasi verificate sui dati citati, {dropped} rimosse perché contenevano numeri o citazioni non presenti nei dati.',
-  'answer.howToEnable': 'Analisi IA non attiva',
+  'answer.howToEnable': 'Analisi IA non attiva. Per attivarla, scegliere il servizio e incollare la chiave nel riquadro «Servizio IA e chiave», in questa pagina o in Fonti e qualità dati: vale subito, senza riavviare.',
   'answer.sources': 'Fonti citate ({n})',
-  'answer.sourcesHide': 'Nascondi le fonti',
   'answer.private': 'Contiene le tue offerte (dati privati, non lasciano questo computer).',
   'answer.privateSent': 'Le tue offerte sono state inviate al servizio di IA come «Offerta A/B/C», senza nomi dei fornitori né note.',
-  'answer.askedAt': 'Chiesto il {date}',
 
   // section badges
   'badge.verified': 'Dato verificato',
@@ -176,7 +173,6 @@ const en: typeof it = {
   'turn.question': 'Question',
   'turn.fromHistory': 'from history',
   'turn.remove': 'Remove from the page',
-  'turn.retry': 'Try again',
 
   'answer.ai': 'Answer written by the AI',
   'answer.aiTitle': 'Text written by the model {model} using only the cited data; every number was checked automatically against the cited data.',
@@ -187,12 +183,10 @@ const en: typeof it = {
   'answer.insufficient': 'Not enough data',
   'answer.checks': 'Automatic check: {kept} sentences verified against the cited data.',
   'answer.checksDropped': 'Automatic check: {kept} sentences verified against the cited data, {dropped} removed because they contained numbers or citations not found in the data.',
-  'answer.howToEnable': 'AI analysis not enabled',
+  'answer.howToEnable': 'AI analysis not enabled. To enable it, choose the service and paste the key in the “AI service and key” box, on this page or in Sources & data quality: it applies at once, without restarting.',
   'answer.sources': 'Cited sources ({n})',
-  'answer.sourcesHide': 'Hide the sources',
   'answer.private': 'Contains your offers (private data, they do not leave this computer).',
   'answer.privateSent': 'Your offers were sent to the AI service as “Offer A/B/C”, without supplier names or notes.',
-  'answer.askedAt': 'Asked on {date}',
 
   'badge.verified': 'Verified data',
   'badge.historical': 'Historical data',

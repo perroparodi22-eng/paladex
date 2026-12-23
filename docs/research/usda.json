@@ -67,7 +67,7 @@
    "access_method": "HTML listing + PDF/TXT documents",
    "endpoints": [
     "https://mymarketnews.ams.usda.gov/filerepo/reports?field_slug_id_value=2901  (HTML table. Other GET filters seen in third-party code: name=, field_slug_title_value=, field_published_date_value=, field_report_date_end_value=, field_api_market_types_target_id=All, order=, sort=, page=N)",
-    "Document URL pattern (seen for other slugs, e.g. 3351 and 3357; unverified for 2901): https://mymarketnews.ams.usda.gov/filerepo/sites/default/files/{slug_id}/{YYYY-MM-DD}/{node_id}/ams_{slug_id}_{seq5}.pdf"
+    "Document URL pattern (verified for slug 2901, Nov-Dec 2026): https://mymarketnews.ams.usda.gov/filerepo/sites/default/files/{slug_id}/{YYYY-MM-DD}/{node_id}/ams_{slug_id}_{seq5}.pdf"
    ],
    "auth": "none",
    "cost_licensing": "Free, US Government public domain. Polite scraping only; no ToS clause about automation was found.",

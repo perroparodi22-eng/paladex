@@ -74,7 +74,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..enums import Reliability, SourceKind
-from ..models import AppSetting
 from ..reference.countries import COUNTRY_KEYWORDS, countries
 from .base import CollectContext, Collector, CollectorError, FetchResult, Offline
 
@@ -99,22 +98,6 @@ class SourceQueryError(CollectorError):
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
-
-
-def _get_state(session, key: str) -> dict:
-    """Per-collector bookkeeping (not observations), same convention as the other collectors."""
-    row = session.get(AppSetting, f"collector_state:{key}")
-    return dict(row.value) if row is not None and isinstance(row.value, dict) else {}
-
-
-def _set_state(session, key: str, value: dict) -> None:
-    full_key = f"collector_state:{key}"
-    value = json.loads(json.dumps(value))       # a fresh object, so the JSON column sees the change
-    row = session.get(AppSetting, full_key)
-    if row is None:
-        session.add(AppSetting(key=full_key, value=value))
-    else:
-        row.value = value
 
 
 def _snippet(content: bytes, n: int = 200) -> str:
@@ -571,11 +554,11 @@ class FederalRegisterCollector(Collector):
     category = "regulation"
     country_iso3 = "USA"
     language = "en"
-    expected_update = "Ogni giorno lavorativo federale; i documenti sul miele sono occasionali: settimane senza novità sono normali"
-    expected_update_en = "Every federal business day; honey items are event-driven, so weeks with no new document are normal"
-    # Event-driven: AD reviews are yearly per order, tariff actions irregular. Two months without
-    # a new honey document is plausible; longer deserves a look at the run log.
-    expected_max_age_days = 60
+    expected_update = "Ogni giorno lavorativo federale; i documenti sul miele sono occasionali: mesi senza novità sono normali"
+    expected_update_en = "Every federal business day; honey items are event-driven, so months with no new document are normal"
+    # Event-driven: AD reviews are yearly per order, tariff actions irregular. The longest silences
+    # since 2022 lasted 143 days (Sep 2024 to Feb 2025) and 109 days (Feb to June 2026).
+    expected_max_age_days = 160
     terms_note = ("Federal Register content is a US Government work (public domain). The FederalRegister.gov "
                   "rendition is not the official legal edition; the official edition is the govinfo PDF. "
                   "Abstracts are stored verbatim as published.")
@@ -585,7 +568,7 @@ class FederalRegisterCollector(Collector):
 
     def collect(self, ctx: CollectContext) -> None:
         t = today()
-        state = _get_state(ctx.session, self.key)
+        state = ctx.load_state()
         query_state: dict[str, str] = dict(state.get("queries") or {})
         missing_slugs = self._probe_agencies(ctx, state, t)
         run = _FrRun()
@@ -608,7 +591,7 @@ class FederalRegisterCollector(Collector):
             if complete:
                 query_state[q.state_key] = t.isoformat()
                 state["queries"] = query_state
-                _set_state(ctx.session, self.key, state)
+                ctx.save_state(state)
             ctx.checkpoint()        # one batch per saved search
         if run.fields == FR_FIELDS and run.rules_seen and not run.rules_with_effective_key:
             ctx.warn(f"Federal Register returned no 'effective_on' key on any of {run.rules_seen} final rule(s): "
@@ -644,7 +627,7 @@ class FederalRegisterCollector(Collector):
         missing = {a for a in needed if a not in slugs}
         state["agencies_checked"] = t.isoformat()
         state["agencies_missing"] = sorted(missing)
-        _set_state(ctx.session, self.key, state)
+        ctx.save_state(state)
         return missing
 
     # ---------------------------------------------------------------- queries
@@ -768,23 +751,26 @@ _SPARQL_OPTIONALS = (
 
 
 def build_title_query(since: date, limit: int = SPARQL_LIMIT) -> str:
-    """Acts dated on/after `since` whose English expression title contains "honey".
+    """Acts dated on/after `since` whose English expression title has a word starting with "honey".
 
     Only CELEX sector 3 (legislation), sector 2 (international agreements) and COM proposals
     (5yyyyPC) are asked for: parliamentary questions, case law and national measures also
-    mention honey but are not regulation. The date filter comes first because a CONTAINS scan
-    over every title would time out."""
+    mention honey but are not regulation.
+
+    The title is looked up in the endpoint's full-text index (Virtuoso's ``bif:contains``): about a
+    second. Reading every title of the period (``CONTAINS(LCASE(...))``, used until December 2026)
+    took 40-76 seconds, more than the time allowed; both returned the same acts on 23 Dec 2026."""
     return (
         _SPARQL_PREFIXES
         + "SELECT DISTINCT ?celex ?date ?title ?inforce ?eif WHERE {\n"
+        "  ?expr cdm:expression_title ?title .\n"
+        "  ?title bif:contains \"'honey*'\" .\n"
+        f"  ?expr cdm:expression_uses_language <{LANG_ENG}> ;\n"
+        "        cdm:expression_belongs_to_work ?work .\n"
         "  ?work cdm:resource_legal_id_celex ?celex ;\n"
         "        cdm:work_date_document ?date .\n"
         f'  FILTER(?date >= "{since.isoformat()}"^^xsd:date)\n'
         '  FILTER(REGEX(STR(?celex), "^(2|3|5[0-9]{4}PC)"))\n'
-        "  ?expr cdm:expression_belongs_to_work ?work ;\n"
-        f"        cdm:expression_uses_language <{LANG_ENG}> ;\n"
-        "        cdm:expression_title ?title .\n"
-        '  FILTER(CONTAINS(LCASE(STR(?title)), "honey"))\n'
         + _SPARQL_OPTIONALS
         + "}\nORDER BY DESC(?date)\n"
         f"LIMIT {limit}"
@@ -1039,8 +1025,8 @@ class EurLexHoneyCollector(Collector):
     expected_update = "Controllo settimanale; gli atti UE sul miele sono rari e occasionali: mesi senza nuovi atti sono normali"
     expected_update_en = "Weekly check; EU honey acts are rare and event-driven, so months with no new act are normal"
     # Honey legislation changes a few times a year at most (2021/405 list amendments, 2024/1438
-    # implementing acts). Six months without a new act is normal.
-    expected_max_age_days = 180
+    # implementing acts): between February 2025 and January 2026 no act came out for 341 days.
+    expected_max_age_days = 365
     terms_note = ("© European Union, https://eur-lex.europa.eu. Reuse with acknowledgement (Commission Decision "
                   "2011/833/EU). Metadata from the CELLAR SPARQL endpoint; only the Official Journal is authentic. "
                   "The date shown is the act's document date (adoption/signature); OJ publication follows within days.")
@@ -1048,7 +1034,7 @@ class EurLexHoneyCollector(Collector):
 
     def collect(self, ctx: CollectContext) -> None:
         t = today()
-        state = _get_state(ctx.session, self.key)
+        state = ctx.load_state()
         errors: list[str] = []
 
         # (a) Acts related to the watched acts. Runs first: its canary is the start-up probe of
@@ -1093,7 +1079,7 @@ class EurLexHoneyCollector(Collector):
                     self._store(ctx, act, require_honey=True)
             if not incomplete:
                 state["title_complete"] = t.isoformat()
-                _set_state(ctx.session, self.key, state)
+                ctx.save_state(state)
             ctx.checkpoint()
 
         if errors:
@@ -1116,6 +1102,9 @@ class EurLexHoneyCollector(Collector):
         if doc_type is None:
             return                      # out of scope (consolidated text, case law, question ...)
         title = act.title
+        if not title and act.info.is_corrigendum:
+            log.info("[%s] %s corrects other language versions only (no English text); not stored", self.key, act.celex)
+            return
         if not title:
             ctx.warn(f"CELLAR: {act.celex} has no English title yet; not stored (retried next run)")
             return

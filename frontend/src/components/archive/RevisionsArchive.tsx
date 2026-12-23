@@ -115,7 +115,7 @@ export function RevisionsArchive() {
     return s === `archive.pr.metric.${k}` ? k : s
   }
   const what = kind === 'price'
-    ? (selected ? `${priceType(selected.price_type)} · ${country(selected.origin_iso3)} · ${variety(selected.variety)} · ${labels[selected.id] ?? ''}` : '—')
+    ? (selected ? `${priceType(selected.price_type)} · ${country(selected.origin_iso3)} · ${variety(selected.variety, selected.variety_raw)} · ${labels[selected.id] ?? ''}` : '—')
     : kind === 'trade'
       ? (trade.sel ? `${t(`archive.flow.${trade.sel.flow}`)} · ${country(trade.sel.reporter)} · ${trade.sel.partner === 'WLD' ? t('archive.t.partnerTotal') : country(trade.sel.partner)}` : '—')
       : `${metricLabel(prod.metric)} · ${country(prod.country)}`

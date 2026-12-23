@@ -17,7 +17,7 @@ import { fmtNumber, fmtPeriod } from '@/lib/format'
 import { useLabels } from '@/lib/meta'
 import { perKg, PLAIN_PRICE_TYPE_HINT, PLAIN_PRICE_TYPE_TITLE, plainVariety, plainWhere } from '@/lib/plain'
 import { Trend, useGapNote } from './bits'
-import { MAIN_ORIGINS, pickPriceRows } from './pickPrices'
+import { MAIN_ORIGINS, pickPriceRows, rowIsOld, rowIsPast } from './pickPrices'
 import { SourceChip } from './SourceChip'
 
 /** Currency of the simple tables: euro unless the address says dollars (?valuta=USD). The choice is
@@ -62,10 +62,10 @@ function Cell({ label, children, className, hideLabel = false }: { label: string
   )
 }
 
-function PriceRowView({ r, ccy, annual = false }: { r: LatestRow; ccy: Ccy; annual?: boolean }) {
+function PriceRowView({ r, ccy, annual = false, old = false }: { r: LatestRow; ccy: Ccy; annual?: boolean; old?: boolean }) {
   const { t, lang } = useI18n()
   const { country, variety, priceType } = useLabels()
-  const v = plainVariety(r.variety, lang, variety)
+  const v = plainVariety(r.variety, lang, variety, r.variety_raw)
   const color = r.color_grade ? colorLabel(r.color_grade, t) : null
   const what = [v, color].filter(Boolean).map((x) => (lang === 'it' ? (x as string).toLowerCase() : x)).join(', ')
   const monthly = r.freq === 'M'
@@ -77,7 +77,7 @@ function PriceRowView({ r, ccy, annual = false }: { r: LatestRow; ccy: Ccy; annu
   const prevNote = monthly && !prev ? gapNote(r.missing?.previous) : null
   const yearNote = !r.year_ago ? gapNote(r.missing?.year_ago) : null
   const o = r.latest.original
-  const technical = [priceType(r.price_type), variety(r.variety), color, r.terms,
+  const technical = [priceType(r.price_type), variety(r.variety, r.variety_raw), color, r.terms,
     o ? `${fmtNumber(o.value, lang, 2)} ${o.currency}/${o.unit}` : null].filter(Boolean).join(' · ')
   const rowId = r.latest.row_id ?? r.latest.row_ids?.[0]
   const figure: FigureRef | null = rowId && o ? {
@@ -95,7 +95,8 @@ function PriceRowView({ r, ccy, annual = false }: { r: LatestRow; ccy: Ccy; annu
       </div>
       <Cell label={t('simple.pt.latest')} className="sm:order-2" hideLabel>
         <FixValue figure={figure} correction={r.latest.correction ?? null}><Money v={r.latest.value} ccy={ccy} big /></FixValue>
-        <div className="tabular-nums text-[0.88rem] text-muted">{fmtPeriod(r.period_label, lang)}</div>
+        {old ? <div className="text-[0.88rem] text-warn" data-old>{t('simple.old', { p: fmtPeriod(r.period_label, lang) })}</div>
+          : <div className="tabular-nums text-[0.88rem] text-muted">{fmtPeriod(r.period_label, lang)}</div>}
       </Cell>
       <div className="text-right sm:order-5 sm:text-left">
         <Trend month={monthly ? r.change_prev_pct : null} year={r.change_yoy_pct}
@@ -193,7 +194,7 @@ export function EuropeTable({ ccy }: { ccy: Ccy }) {
     queryFn: () => api.get<LatestResponse>('/prices/latest', { price_type: 'producer', origin: europe, currency: ccy }),
     enabled: europe.length > 0,
   })
-  const picked = useMemo(() => (q.data ? pickPriceRows(preferEurostat(q.data.rows), q.data.today, europe, europe.length) : null), [q.data, europe])
+  const picked = useMemo(() => (q.data ? pickPriceRows(preferEurostat(q.data.rows), q.data.today, europe, europe.length, rowIsPast) : null), [q.data, europe])
   if (!europe.length) return null
   const have = new Set([...(picked?.rows ?? []), ...(picked?.old ?? [])].map((r) => r.origin_iso3))
   const none = europe.filter((c) => !have.has(c))
@@ -212,7 +213,7 @@ export function EuropeTable({ ccy }: { ccy: Ccy }) {
                   <span>{t('simple.europe.country')}</span><span>{t('simple.pt.latest')}</span><span />
                   <span>{t('simple.pt.yearAgo')}</span><span>{t('simple.pt.trend')}</span>
                 </div>
-                <ul>{picked.rows.map((r) => <PriceRowView key={r.series_id} r={r} ccy={ccy} annual={r.freq !== 'M'} />)}</ul>
+                <ul>{picked.rows.map((r) => <PriceRowView key={r.series_id} r={r} ccy={ccy} annual={r.freq !== 'M'} old={rowIsOld(r, q.data!.today)} />)}</ul>
               </>
             )}
             {picked.old.length > 0 && (

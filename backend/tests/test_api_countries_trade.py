@@ -557,6 +557,46 @@ def test_reporters_own_official_statistics_come_first_for_a_complete_year(api, d
     assert series["discrepancies"] == []          # 9.4 %: under the 10 % flag, the reason is on the point itself
 
 
+def test_eurostat_comes_first_for_a_member_of_the_eu(api, db):
+    """23 Dec 2026: Italy's page said "2025: 26,244 t, +18%". That was the UN's copy of a first estimate of May,
+    corrected since: Eurostat's twelve months make 22,424 t, +1%. Both had agreed to the kilo for 2022-2024."""
+    comext, un = (db.query(Source).filter(Source.key == k).one() for k in ("eurostat_comext", "un_comtrade"))
+    for month in range(1, 13):
+        trade(db, comext, "ITA", "WLD", 2024, 22_207_910 / 12, month=month)
+        trade(db, comext, "ITA", "WLD", 2025, 22_423_800 / 12, month=month)
+        if month < 12:
+            trade(db, comext, "POL", "WLD", 2025, 2_000_000, month=month)       # a month still to come
+    for iso3, year, kg in (("ITA", 2024, 22_207_910), ("ITA", 2025, 26_243_571), ("POL", 2025, 27_703_000), ("CHE", 2025, 8_000_000)):
+        trade(db, un, iso3, "WLD", year, kg)
+    db.commit()
+
+    imports = get(api, "/api/countries/ITA")["trade"]["import"]
+    latest = imports["latest"]
+    assert (latest["source"]["key"], latest["net_weight_kg"], latest["summed_from_months"]) == ("eurostat_comext", 22_423_800, True)
+    assert latest["yoy_volume_pct"] == 0.97
+    [d] = imports["discrepancies"]                                               # the other figure stays in sight
+    assert d["period_label"] == "2025" and {v["source"]["key"] for v in d["values"]} == {"eurostat_comext", "un_comtrade"}
+    rows = by_iso(get(api, "/api/trade/leaders", flow="import", year=2025)["rows"])
+    assert {k: (r["source"]["key"], r["net_weight_kg"]) for k, r in rows.items()} == {
+        "ITA": ("eurostat_comext", 22_423_800), "POL": ("un_comtrade", 27_703_000), "CHE": ("un_comtrade", 8_000_000)}
+
+
+def test_a_total_with_its_weight_comes_before_one_without(api, db):
+    """23 Dec 2026: Uruguay had no tonnes in any year, and so no place among the exporters. Its customs publish values
+    only (Chile's gave gross weights alone for 2025), but both countries sent the net weight to the UN."""
+    uy, un = make_source(db, "uy_exports_t", country="URY"), make_source(db, "un_comtrade_t")
+    for year in (2024, 2025):
+        for month in range(1, 13):
+            trade(db, uy, "URY", "WLD", year, None, value=2_300_000, flow="export", month=month)
+    trade(db, un, "URY", "WLD", 2025, 11_815_800, value=27_880_000, flow="export")
+    db.commit()
+
+    rows = {y: get(api, "/api/trade/leaders", flow="export", year=y)["rows"] for y in (2024, 2025)}
+    assert [(r["source"]["key"], r["net_weight_kg"], r["usd_value"]) for r in rows[2025]] == [("un_comtrade_t", 11_815_800, 27_880_000)]
+    assert [(r["source"]["key"], r["net_weight_kg"], r["usd_value"]) for r in rows[2024]] == [("uy_exports_t", None, 27_600_000)]
+    assert get(api, "/api/countries/URY")["trade"]["export"]["latest"]["net_weight_kg"] == 11_815_800
+
+
 def test_providers_are_only_sources_that_can_fill_the_block(api, db):
     """Review 2026-11-05: Uruguay's export-only collector was listed as a provider of Uruguay's IMPORTS and of its
     prices (it stores neither). A source whose stored data shows it never produces that kind is left out;

@@ -114,7 +114,7 @@ class CollectionRun(Base):
 
 
 class RawDocument(Base):
-    """Every downloaded file/response is kept on disk for audit and re-parsing."""
+    """Every downloaded file/response is kept on disk for audit and re-parsing (of a news feed, its last copy)."""
 
     __tablename__ = "raw_documents"
     __table_args__ = (UniqueConstraint("source_id", "content_hash"),)

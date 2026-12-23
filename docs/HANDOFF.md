@@ -1,4 +1,4 @@
-# Handoff for the next working session (state on 10 Nov 2026)
+# Handoff for the next working session (state on 23 Dec 2026)
 
 Read this first, then README.md, docs/ARCHITECTURE.md, docs/DATA_SOURCES.md, docs/DEVELOPING.md and
 docs/PHONE_ACCESS.md. Everything below is either in the repository or explained here; nothing from the
@@ -7,14 +7,14 @@ previous session's machine (temporary databases, scratch folders) carries over.
 ## 1. What Paladex is, and for whom
 
 Private honey-market intelligence app for **Parodi Group** (bulk-honey importer, Italy/US). The owner
-runs it on his Windows PC (`Avvia Paladex.bat`), his father will run it on his own PC, and a read-only
+runs it on their Windows PC (`Avvia Paladex.bat`), their father will run it on his own PC, and a read-only
 copy is published daily for the owner's phone (private Netlify project, Netlify login required).
 Italian by default, English available. The owner writes short, informal messages (often in English,
 sometimes Italian); answer in plain words, no jargon, and say plainly what you did and what failed.
 
 **The GitHub repository is PUBLIC since 16 Nov 2026 (the owner switched it and, asked, chose to keep it
-public so his father's Mac downloads and updates without a GitHub sign-in).** Everything committed is
-readable by anyone, on every branch (the repository also holds other projects of his on other
+public so their father's Mac downloads and updates without a GitHub sign-in).** Everything committed is
+readable by anyone, on every branch (the repository also holds other projects of theirs on other
 branches). So: never commit a name, an e-mail address, a key, a supplier, a quote or anything from
 `data/` or `.env`; the corrections exchange would publish every correction on the
 `paladex-corrections` branch (not created yet: tell the owner before it is switched on). A scan of
@@ -43,16 +43,19 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
 - Work branch: `claude/laughing-hopper-xd5urh`. **The owner's PC updates itself from git at every
   start** (`scripts/launch.py`: fetch + `merge --ff-only`). So never push unfinished or untested work:
   push only after the full checks pass.
-- After each finished round, the owner has approved merging into `main` (PRs #2-#8, merge method
-  "merge"); scheduled workflows run from `main`. After a merge: `git fetch origin main && git checkout
+- After each finished round, the owner has approved merging into `main` (every round so far, merge
+  method "merge"); scheduled workflows run from `main`. After a merge: `git fetch origin main && git checkout
   -B claude/laughing-hopper-xd5urh origin/main && git push -u origin claude/laughing-hopper-xd5urh`.
 - Commit trailers: the `Co-Authored-By:` line the session's own system reminder gives (10 Nov, desktop
   session: `Co-Authored-By: Claude <noreply@anthropic.com>`), plus `Claude-Session: <url>` when the
   session has one (cloud sessions do). No model identifiers in repository files.
 - On the owner's Windows PC the session uses `gh` (logged in as the owner) instead of the GitHub MCP
   tools: `gh run list --workflow mirror.yml`, `gh run view --job <id> --log`, `gh pr create`, `gh pr merge --merge`.
-- GitHub from the cloud session: use the GitHub MCP tools (PRs, merge, Actions runs and logs). Branch
-  deletion is refused for the session (HTTP 403); ask the owner to do it on github.com.
+- GitHub from the cloud session (since December): only `gh api` with REST addresses; `gh pr`, `gh run` and
+  GraphQL are refused. Open a PR: `gh api -X POST repos/<owner>/<repo>/pulls -f title=... -f head=<branch>
+  -f base=main -F body=@<file>`; merge it: `gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge
+  -f merge_method=merge -f sha=<head>`. Branch deletion is refused for the session (HTTP 403); ask the
+  owner to do it on github.com.
 - The repository has many unrelated branches of other projects (render-*, v2-*, v21-*, v3-*, pc-upload,
   aijo-nails-website, ...): never touch them.
 
@@ -63,21 +66,22 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
    then in a worktree (`git worktree add` once, then `git fetch <repo> $SHA && git reset --hard $SHA &&
    git clean -qfd -e frontend/node_modules`; symlink `frontend/node_modules` from the main checkout).
 2. Backend: `cd backend && PALADEX_ENV_FILE=/nonexistent .venv/bin/python -m pytest -x -q -o addopts=""`
-   (1,818 tests on 10 Nov; 6-9 min). Without `-o addopts=""` the "N passed" line is hidden by the repo's
-   `-q` default. Tests set `PALADEX_CORRECTIONS_SYNC=false` themselves.
-3. Frontend: `npx tsc --noEmit -p .`, `node tests/run.mjs` (180 tests), `npx vite build`.
+   (2,172 tests on 23 Dec; two minutes with `-n 3` of pytest-xdist). Without `-o addopts=""` the
+   "N passed" line is hidden by the repo's `-q` default. Tests set `PALADEX_CORRECTIONS_SYNC=false` themselves.
+3. Frontend: `npx tsc --noEmit -p .`, `node tests/run.mjs` (208 tests), `npx vite build`.
 4. The built `frontend/dist` IS committed (the owner's PC has no Node): copy the build from the clean
    worktree into `frontend/dist` and commit it.
 5. New or changed collectors: run them for real into a scratch data dir
    (`PALADEX_DATA_DIR=<dir> PALADEX_ENV_FILE=/nonexistent python -m paladex collect <keys>`), then
    rebuild the starter data: `python -m paladex starter-build --from <dir>/paladex.sqlite3` and test
    `python -m paladex starter-import` on an empty dir. Starter = `starter/paladex-starter.sqlite3.xz`
-   (+ `.json`), merged once per version at start-up; local data always wins; corrections are stripped.
+   (+ `.json`), merged once per version at start-up; the newest reading of a figure wins (a
+   person's correction stays); corrections are stripped from it.
 6. Never run a server of this checkout with corrections sync on (see section 6).
 
 **Environment notes (cloud container):**
 - No real database survives a new session. Get one with a full collection into a scratch dir
-  (`python -m paladex collect`, ~35 min) or start from the starter (`starter-import`).
+  (`python -m paladex collect`, about 20 min) or start from the starter (`starter-import`).
 - Some Latin-American hosts need a CA bundle that combines the proxy CA and certifi:
   `cat /root/.ccr/ca-bundle.crt $(python -c 'import certifi;print(certifi.where())') > /tmp/combined-ca.pem`
   and `SSL_CERT_FILE=/tmp/combined-ca.pem`. Node's fetch behind the proxy needs `NODE_USE_ENV_PROXY=1`.
@@ -117,12 +121,12 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
   account has used up its credits") instead of a failed run and an e-mail every morning; any other
   Netlify error still fails the run. The phone keeps showing the last published copy (8 Nov 00:43 UTC)
   with its own date. Several deploys were made on 5-8 Nov while the copy was being set up; if credits stay tight, ask the owner whether to
-  publish less often (the cron line) rather than deciding for him.
+  publish less often (the cron line) rather than deciding for them.
 - **8 Nov scheduled run:** GitHub "lost communication with the runner" 45 minutes into the build step
   (normally 12 minutes); no log survived, so the cause is unknown and it has not happened again. The
   build step now has `timeout-minutes: 40`, so a stuck build ends with its log.
 
-## 5. What exists (state on 10 Nov 2026)
+## 5. What exists (November 2026; what December changed is in 5b)
 
 - Sections: Panoramica, Prezzi, Notizie, Paesi (world map + country pages), Commercio, Aziende,
   Raccolti e produzione, Normative e dazi, Offerte fornitori, Avvisi, Archivio, Assistente IA,
@@ -135,7 +139,7 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
   only (`backend/paladex/api/ytd.py`).
 - **Price comparisons** across a source's gap name the month compared with.
 - **Other sources (non-official)**: `web_findings` (seed `backend/paladex/reference/web_findings_seed.json`,
-  72 verified figures, 27 countries); each stored only if the quoted sentence and number are found on
+  75 verified figures, 24 countries); each stored only if the quoted sentence and number are found on
   the cited page (`services/web_verify.py`). Optional weekly AI web search, off by default
   (`services/findings_ai.py`, Anthropic web search tool, ~$1/month at the default cap).
 - **Fixing a number = tap it and type the right one (11 Nov, owner: "not like a comment, like fixing the
@@ -231,15 +235,14 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
   Tried on a copy of the owner's database: 8 searches, 57 new articles, Oman's and Jamaica's pages
   show their news.
 - **Phone copy dropped by the owner (15 Nov: "forget about the phone app, forget everything about
-  that"):** do not work on it or report on it unless he raises it again. `.github/workflows/mirror.yml`
-  and `docs/PHONE_ACCESS.md` are still in the repository (he has not asked to remove or disable them).
+  that"):** do not work on it or report on it unless they raise it again. `.github/workflows/mirror.yml`
+  and `docs/PHONE_ACCESS.md` are still in the repository (they have not asked to remove or disable them).
 - **Does the data update? (checked 15 Nov):** yes, while Paladex is open. The owner's database had no
   collection run after 11 Nov because the app had not been started since; a full run on a copy brought
   about 2,400 new rows. It does not collect while closed (no service, no start with Windows).
 - **After an update (11 Nov, owner: "Germany did not update, I cannot see their prices"):** two causes, both
   fixed. (1) A source brought by a new version waited for its own schedule when the last collection was
-  less than 6 hours old: `scheduler.start` now collects at once the registered sources that have never
-  run (`never_collected_keys`). (2) `index.html` was served without `Cache-Control`, so a browser could
+  less than 6 hours old: a source never read is now due at once (`scheduler.is_due`). (2) `index.html` was served without `Cache-Control`, so a browser could
   keep the old page (and the old script names) for hours: it is now `no-cache`. When checking a new
   build in a browser that has seen the old one, do not trust a page opened before this fix. The "304"
   lines in the terminal are normal ("not modified" answers), not errors.
@@ -280,8 +283,9 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
   IBGE, Mexico INEGI + SIAP, Ukraine customs (data.gov.ua), Canada StatCan + CID importers, Turkey TÜİK,
   India EIC register + DGFT, Spain MAPA, Hungary KSH, Bulgaria MZH, Greece ELSTAT, tariffs (EU TARIC via
   UK XI, US HTS), regulations (Federal Register, EUR-Lex, RASFF, MAPA BR, SENASA AR), NASA POWER weather,
-  news (GDELT, trade-press RSS; Google News feeds off by default for licence reasons), web findings.
-- **News per country (10 Nov):** 93 country feeds for 57 countries, all 39 European and all 10 South
+  news (GDELT, trade-press RSS, one Google News search per country; the 15 generic `news_gn_*` searches stay
+  off), web findings.
+- **News per country (10 Nov):** 90 country feeds for 56 countries (three more were retired in December), all 39 European and all 10 South
   American countries included (third batch; next regions not done: Central America & Caribbean,
   Asia, Middle East, Africa). South American honey feeds are `archive` feeds (entries up to 10
   years old are stored): the owner asked that every country there shows its latest honey article
@@ -300,17 +304,17 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
   its own language (`_GATE_LANGUAGE_ONLY`: Slavic "med", Dutch "honing", Polish "pasieka", Albanian
   "mjaltë"; found by reading real feeds: Lithuanian "pasiekė" = reached, Icelandic "mjaltir" = milking).
   Before adding a language, run its real feeds through `analyse` and read what passed. First real run: 28 of 28 feeds answered, about 140 honey articles stored
-  (the database had 29). GDELT stays registered but has refused every request since 5 Nov, on the PC
-  and on GitHub: the RSS feeds are what fills the news now.
+  (the database had 29). GDELT stays registered but refuses many addresses for days: the RSS
+  feeds and the Google searches are what fills the news now.
 - **Headline translation without an AI key (10 Nov):** `services/title_translate.py` fills `title_it` with a
   machine translation from MyMemory (free, no key; only the headline is sent), run after each collection
   (`collectors/runner.py`), labelled "Traduzione automatica" (`ai_model = "mymemory"`, `display.title_by =
   "machine"`, `MtBadge` / `TranslatedBadge` in `components/ui`). About 55 headlines a day per computer
-  (5,000 characters), unreadable languages and relevant articles first; ten times more with
+  (5,000 characters), the relevant articles of the last 30 days first (since December); ten times more with
   `PALADEX_TITLE_TRANSLATION_EMAIL`. **16 Nov, owner: "translate the headlines of the news, all of them
-  and always", and yes to his address as the service's contact:** the address is in the `.env` of his
-  PC only (never in the repository, which is public; his father's Mac needs the same line in its own
-  `.env` or stays at 55 a day). Tried on a copy of his database: no allowance notice past 5,000
+  and always", and yes to their address as the service's contact:** the address is in the `.env` of their
+  PC only (never in the repository, which is public; their father's Mac needs the same line in its own
+  `.env` or stays at 55 a day). Tried on a copy of their database: no allowance notice past 5,000
   characters, about 55 headlines a minute. Chinese and Japanese headlines were all being rejected by
   the checks, though the translations were right: the length limit now allows for compact scripts and
   the number check reads full-width digits and the units 万 / 億 / 千 / 割 (`_numbers_source`; "10万" is
@@ -320,7 +324,7 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
   ("OKTOBER" came back as "14 Ottobre"). Does nothing when an AI provider is configured (the AI translates and
   replaces machine translations). Tests switch it off (`conftest.py`); `test_title_translate.py` mocks it.
   English titles are not produced (the allowance goes to Italian, the default language).
-- **China, India, Vietnam news = Google News searches (10 Nov, owner's explicit request: "use normal Google"):**
+- **China, India, Vietnam news = Google News searches (17 countries since 23 Dec, see 5b) (10 Nov, owner's explicit request: "use normal Google"):**
   `GOOGLE_COUNTRY_FEEDS` in `collectors/news_feeds.py`, keys `news_google_*`, ON by default (the generic
   `news_gn_*` searches stay opt-in). English searches keep only items whose own text names the country;
   the Vietnamese and Chinese ones tag the country. First real run: India 4, Vietnam 13, China 12 articles.
@@ -332,7 +336,7 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
   without counting it against `retries`. Comex Stat itself answered 429 to a query sent right after the
   run's look-up requests and 200 twelve seconds later: the run pauses 12 s before its query and is
   scheduled 4 times a day instead of once. Verified live: 41 new rows on a copy of the owner's database.
-  Still broken and not touched: ISMEA (the page no longer has a table; data stuck at June 2026).
+  (ISMEA, broken then, answers again: November 2026 read on 23 Dec.)
 - **Most important news:** `services.news.importance` = relevance score + 3 per further outlet (max 3)
   - 1.5 per day of age. `/api/news?sort=top&days=30` (window counted by the server, so the phone copy
   can answer it) feeds "Le più importanti" at the top of Notizie (5 stories, hidden while filters are
@@ -340,6 +344,103 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
   last 365 days tagged with the country AND a trade topic (trade, prices, tariffs, import
   restrictions), shown first in "Notizie recenti" and, in the simple view, as their own panel. Two
   outlets on one story count once in these short lists (`services.news.same_story`).
+
+## 5b. The December check (23 Dec 2026, owner: "check if everything works, if everything updated ... make no mistakes, review your work, clean bugs, clean code")
+
+**What was wrong: the program updated too slowly to finish.** It read 242 sources one by one in a fixed
+order (46 minutes) and started from the top at every start; opened for a few minutes a day it read the
+same first fifty sources and never the news. Now (`scheduler.py`, `collectors/runner.py`, rules in
+docs/ARCHITECTURE.md section 4) the source left alone for longest comes first, the news feeds are
+downloaded side by side, and a full update takes about 7 minutes when the day before was read (15 to 20
+on a new computer or after weeks off). The bar at the top counts the sources while they are read
+("Aggiornamento: 34 di 242 fonti") and says when some were not read in the last day
+(`frontend/src/lib/collect.ts`, `coverage` of `GET /api/collect/status`).
+
+**Second problem: the pages were slow while an update ran** (the first page took 5 to 18 seconds during
+USDA's PDFs, 0.2 otherwise). Now a page request goes first and the totals are kept for a minute
+(`pages_first.py`, `api/memo.py`; rules in docs/ARCHITECTURE.md section 4).
+
+**Third problem: an update of the program could leave old figures on a computer in use.** The starter data
+added only the series a computer lacked, so a figure revised since kept its old value until the source was
+read again; and the UN reader took a dataset with one new partner for one it had read whole, so sixteen figures
+of Mexico 2024 and 2025 stayed at October's release. Now the newest reading wins (`services/starter.py`)
+and a dataset counts as seen only when all its rows were (`comtrade.held`). Checked on a simulated computer:
+old version, eight minutes of collecting, update; then every current value against a full collection.
+
+**Every official source was compared with its publisher on 23 Dec: nothing was behind.** Newest months
+held: Argentina, Brazil, Chile, Ukraine, Uruguay 2026-11; EU weekly imports 2026-W51; Eurostat, UK, US
+Census 2026-10; Mexico, Comtrade 2026-09. Prices: Siena 2026-W52, Cuneo and ISMEA 2026-11, USDA 2026-10.
+
+Repaired sources:
+- **Ukraine**: since 17 Dec one file is replaced every month; the others are in its version history.
+- **Siena**: the weeks missed while the computer was off are read too (this year and last year).
+- **USDA** (`PARSER_VERSION`): rows of the Dakotas, postal codes, misspelt names; a corrected copy is no
+  longer pushed out by the first one when both are read again. A report's link opened the wrong month once
+  USDA replaced its "latest" file: every issue and its prices now carry the archive's permanent address
+  (`_give_address`). Places and honeys stored under a misprint ("Missippi", "Dakotas", "Canoloa") are
+  withdrawn once the same price is on file under the right name (`_MISPRINTS_STORED`). The starter data
+  never carries a link by internal number (`services/starter.py`).
+- **EU laws**: the search used the slow way and ran out of time; it now uses the full-text index.
+- **EU quotas**: next year's quota is read weeks ahead (`extra.quota.next_period`) and shown on the duty
+  card and in the offer calculator; a quota whose period is over says so (`ended`).
+- **Kosovo** is a country of the list (XKX, 412): its trade was skipped before. UN Comtrade names it in no
+  honey row (157 answers read on 23 Dec 2026); Eurostat, TAXUD and the US Census do.
+- **Eurostat's honey price table is closed** (its note of 11 May 2026): 2024 is its last year. The Europe
+  table keeps a country's figure for five years, marked "dato non recente" after two (`rowIsPast`).
+- **News**: 20 more Google searches (national press of 9 countries, 11 more in the world list), three
+  sites retired because they refuse automated reading, a stricter filter (`is_shop_listing`,
+  `archive_moves`). `RULES_VERSION` in `services/news.py`: raise it when a rule gets stricter and every
+  computer judges its stored headlines again, once, at its next start (`recheck_stored`).
+- **GDELT**: a search longer than about 250 characters is refused; read last. It still refuses many
+  addresses for days.
+- **Warnings**: `expected_max_age_days` follows the longest real silence of each source; only official
+  sources can make a figure "late" (`StatusLine`, `quality._worst`), and the line names them.
+- **New Year** (tried with the clock moved to 2, 5 and 20 January 2027, live sources included; the server
+  under the `time-machine` package, the browser with Playwright's `page.clock`): the
+  yearly prices of 2024 no longer vanish; the overview's trade lists stay on last year, in full, until
+  three countries on each side have published (`ytd.LEADERS_MIN`).
+- **Translations**: the relevant headlines of the last 30 days come first, English ones included.
+- **Which honey is this** (`reference/varieties.py`: `honey_name`, `honey_key`): for the kinds `other` and
+  `honeydew` the publisher's own name is part of the price series and is what the pages show
+  (`ownHoneyName` in `lib/meta.ts`). Before, rhododendron, cherry and mountain honey were averaged into one
+  "Altra", and compared with each other as if two sources disagreed.
+- **Terms of a price** never carry a list number, a date or a year: they are part of the series, so every
+  weekly Siena list was a series of its own, with no comparison. Stored rows are repaired at start
+  (`stored_terms_without_period` in `collectors/italy.py`).
+- **Yearly trade of an EU member comes from Eurostat** (12 months added up), before the UN's copy
+  (`Ctx.own_statistics` in `api/trade.py`; the list of members is `EU_MEMBERS` in
+  `reference/countries.py`). The UN still held the first version of 2025: Italy's imports 26,244 t instead
+  of 22,424 t. The other figure stays among the disagreements. Belgium's imports are higher at Eurostat
+  every year (49,443 t against 23,104 t): it counts the goods foreign companies bring in through Belgium.
+  A total with its weight comes before one without (`Ctx.rank_key`): Uruguay and Chile had no tonnes for
+  years in which the UN has them, and so no place in the ranking by volume.
+- **News that matters to an importer**: a trade story between another country and Italy or the USA counts
+  like one with an origin of interest (`_own_trade` in `services/news.py`); the short lists show one line
+  per story (`one_per_story`), however many papers tell it.
+- **The assistant without an AI key** answers rankings with the months published this year and each country's
+  latest full year (`trade_ranking_facts`; before: who had grown the most, and only 2024), respects the year
+  asked about, reads "importare dall'Ucraina" as Ukraine's exports, and answers a question on food alerts
+  with alerts. Countries are understood by adjective too ("miele turco"), as in the search box
+  (`countries_by_form` in `reference/countries.py`; not used for news tags, where Greco and Russo are surnames).
+- **A story in Chinese that names other countries is not tagged China** (`analyse` in `services/news.py`): half
+  of what the search in Chinese finds is about New Zealand, Chile or Myanmar. When a news rule changes, raise
+  `RULES_VERSION`: stored stories are judged again at the next start, those of the starter data after the merge.
+- **Names of the kinds of official document** are in one list (`reference/documents.py`, `doc.*` in
+  `i18n/common.ts`); a test keeps the two equal and complete.
+- **While something is loading no page says "none", "0" or "never"** (`frontend/tests/loading.test.tsx` renders
+  every page before any answer). `useQuery(...).data` undefined means "not known yet": never turn it into
+  `[]`, `0` or `null` before a sentence is built on it.
+- **Texts with a counter**: `t(key, {n: 1})` uses the text `key1` when there is one ("1 articolo").
+- **Disk**: of a news feed only the last copy is kept (`data/raw/news_*/latest.xml`).
+
+Cannot be fixed from here:
+- **Thai Customs** (`th_customs_honey`): robot check since 3 Dec. The official alternative
+  `https://dataapi.moc.go.th/export-harmonize-countries?year=&month=&hs_code=&limit=` answered HTTP 500
+  even to its own example on 23 Dec: worth another try.
+- **Brazil's gazette**: its search is closed for maintenance since late November; the acts missed are
+  read when it reopens.
+- Daily Sabah (403), Alberta Beekeepers and Agropopular (connection reset) refuse this container; they may
+  answer from the owner's PC.
 
 ## 6. Open items (in rough priority order)
 
@@ -349,22 +450,17 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
    `main` (scheduled workflows run from `main`). After the first successful run, check that the crawl
    still reports 0 failed requests with the new news requests (`/news?sort=top&days=30...`) and that
    the 28 new feeds collect from GitHub's network.
-2. **USDA gap Sep 2025 - Aug 2026: filled in the phone copy** (run 10 read every issue from 31 Oct 2025 to
-   30 Sep 2026 from the MyMarketNews file repository). The shipped starter data still lacks those months
-   (rebuild it from a database that has them at the next starter rebuild); the owner's PC fetches them
-   by itself. GDELT news: rate-limited on GitHub ("one request every 5 seconds", a few searches postponed
-   per run) and refused from the dev network since 4 Nov; worth a look if the news section thins out.
+2. (Done: the USDA months Sep 2025 - Aug 2026 are in the starter data rebuilt on 23 Dec.)
 3. **Father's PC setup** (in progress on his MacBook Air through GitHub Desktop, 16 Nov; the repository is
    public now, so downloading needs no account, but the automatic update at start needs the `git`
    command on the Mac and the corrections exchange needs an account allowed to write): Python + clone
    of this repository, start Paladex, set the author name ("Firmi come… cambia" -> "Papà"), paste an
    AI key (optional; without it the box works as a form), and switch on the exchange on BOTH computers.
    README section "Correzioni e secondo computer" has the steps; the owner may want them simplified.
-4. Owner to paste the Comtrade key on his PC (Fonti e qualità dati); optionally switch on the weekly AI
-   web search.
+4. Owner to paste the Comtrade key on their PC (Fonti e qualità dati); the page says whether the UN accepts
+   it (the copy stored among the GitHub secrets has been refused, HTTP 401, since 8 Dec). Optionally
+   switch on the weekly AI web search.
 5. Smaller follow-ups found by the helpers:
-   - USDA parser skips some rows (Nov 2025 "Dakota" rows outside the beekeeper table; "INDIAIA" May
-     2026; "CanoLight Amber" Oct/Dec 2025, Jul-Aug 2026) - warned, not guessed.
    - Correction candidates keep USDA colour grades in English ("light amber") in the Italian UI.
    - (done 11 Nov) Commercio: the leaders' tonnes are fixed by tapping them. Still without a tap-to-fix:
      sums (year-to-date, "12 m"), trade values, the flows table, the Archivio.
@@ -372,15 +468,12 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
      id, so its figure and month-on-month change disagreed with Prezzi (India: -16,4% shown, -8,4%
      real). Rows of one series, product and period are now averaged (`overview.AveragedPoint`,
      `averaged_rows` on the tile, `row_id` null).
-   - From the 10 Nov review, not done: `trade.Candidate.complete/uses_world` could count a year as
-     complete from 11 World months + 12 partner months (read from the code, not reproduced);
-     `/api/trade/flows` top-level freshness is source-level; `POST /api/quotes` accepts currencies
-     without an ECB rate; headlines stay in their own language without an AI key (the country lines
-     now say the topic in words).
-   - `docs/research/usda.json` still calls the MyMarketNews document URL pattern unverified.
+   - Looked at on 23 Dec, nothing to fix: a year with 11 total months and 12 partner months
+     (`trade.Candidate`) does not occur in 11,500 yearly figures, and the total would be the partners'
+     sum of the 12 months; an offer in a currency without an ECB rate is kept as typed and the
+     calculator says the rate is missing (`fx_missing`).
    - Bulgarian bulletin's sales-price table (e.g. 4.92 BGN/kg to processors, 2025) not stored yet.
    - FranceAgriMer 2025 observatory is an image-only PDF (needs OCR to integrate).
-   - Main JS bundle ~571 kB (gzip 173 kB): could be split further.
 6. Known data limits (explained in the app): Uruguay publishes no weights; Chile 2025 only gross kg;
    INTA (Argentina) producer prices unreachable; Mexico SENASICA company list 403; China/India/Vietnam
    have no official 2025 production; Italy/Germany/France only association figures (in the non-official
@@ -401,6 +494,10 @@ branches). So: never commit a name, an e-mail address, a key, a supplier, a quot
 - Validate workflow edits with actionlint (`pip install actionlint-py`, then `actionlint -shellcheck= .github/workflows/mirror.yml`), not only a YAML parser: on 8 Nov a duplicate step id (`db`) made GitHub reject the whole file (instant "failed" runs on every push, emails to the owner, no daily run) although it parsed as YAML.
 - Check a figure's history before trusting a comparison: the empty "a month ago" column revealed the
   USDA gap.
+- Open the links, not only the pages: "October 30, 2026" opened November's report and no test said so.
+- `collect --force` reads every document again and reports old skipped rows again, so it often ends
+  "partial": that is not a fault. Copy a database that is in use with SQLite's own backup
+  (`sqlite3.Connection.backup`), otherwise the newest rows, still in the `-wal` file, are missing.
 - 10 Nov review (two read-only helpers, backend by API probing on a database copy, frontend by code
   reading) found real bugs the 1,595 tests did not: a month Eurostat published with 6 partners and no
   total was charted as Italy's total (-87% alert), a source line showed a period end as "published

@@ -4,7 +4,7 @@ import { AlertTriangle } from 'lucide-react'
 import { DemoBadge, Panel } from '@/components/ui'
 import { useI18n } from '@/i18n'
 import { fmtDate, fmtPct } from '@/lib/format'
-import { useLabels } from '@/lib/meta'
+import { honeyKey, useLabels } from '@/lib/meta'
 import { DocLink } from './bits'
 import type { Discrepancy, MassUnit } from './types'
 import { colorLabel, fmtPeriodLabel, fmtPrice, toUnit, unitLabel } from './utils'
@@ -36,10 +36,10 @@ export function DiscrepancyPanel({ items, unit, className }: { items: Discrepanc
       <Panel title={t('prices.disc.title')} eyebrow={unitLabel(items[0].currency, unit)} bodyClassName="p-0">
         <ul>
           {items.slice(0, 12).map((d) => (
-            <li key={`${d.origin_iso3}-${d.variety}-${d.market_iso3}-${d.period_label}`} className="px-5 py-3 border-b border-line-soft last:border-b-0">
+            <li key={`${d.origin_iso3}-${honeyKey(d.variety, d.variety_raw)}-${d.market_iso3}-${d.period_label}`} className="px-5 py-3 border-b border-line-soft last:border-b-0">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="font-medium text-charcoal">
-                  {d.origin_iso3 ? country(d.origin_iso3) : t('prices.originUnknown')} · {variety(d.variety)}
+                  {d.origin_iso3 ? country(d.origin_iso3) : t('prices.originUnknown')} · {variety(d.variety, d.variety_raw)}
                   <span className="text-muted font-normal"> · {fmtPeriodLabel(d.period_label, lang)}</span>
                   {d.market_iso3 && <span className="text-muted font-normal"> · {t('prices.marketShort')} {country(d.market_iso3)}</span>}
                 </span>

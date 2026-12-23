@@ -12,13 +12,13 @@ import { fmtMonthSpan, prevSpan, type YtdLeaders } from '@/components/trade/ytd'
 
 /** The year so far, one side (importers or exporters): each country with its OWN source and months,
  * against the same months of the year before. Not a ranking across sources: rows carry no rank. */
-function YtdSide({ side, title }: { side: YtdLeaders | undefined; title: string }) {
+function YtdSide({ side, title, year }: { side: YtdLeaders | undefined; title: string; year: number }) {
   const { t, lang } = useI18n()
   if (!side || !side.rows.length) {
     return (
       <div className="min-w-0">
         <h3 className="font-sans text-[0.95rem] font-semibold text-charcoal">{title}</h3>
-        <p className="mt-2 text-[0.88rem] text-muted">{t('overview.trade.ytd.none')}</p>
+        <p className="mt-2 text-[0.88rem] text-muted">{t('overview.trade.ytd.none', { y: year })}</p>
       </div>
     )
   }
@@ -119,7 +119,7 @@ export function TradeHighlights({ block }: { block: TradeBlock }) {
   const { t, lang } = useI18n()
   const exp = block.exporters
   const ytd = block.ytd ?? null
-  const ytdYear = ytd?.importers?.year ?? ytd?.exporters?.year
+  const ytdSide = ytd?.importers ?? ytd?.exporters
   const anyDemo = !!(block.importers?.is_demo || exp?.is_demo || ytd?.importers?.is_demo || ytd?.exporters?.is_demo)
   const annual = block.importers?.period_label ?? exp?.period_label
   return (
@@ -131,16 +131,16 @@ export function TradeHighlights({ block }: { block: TradeBlock }) {
         right={<>{anyDemo && <DemoBadge />}<SectionLink to={block.link} label={t('overview.trade.goto')} /></>}
       />
       <div className="px-5 py-4">
-        {block.available && ytd && ytdYear !== undefined && (
+        {block.available && ytd && ytdSide && (
           // the freshest period first: monthly customs data of the running year
           <div className="mb-5 border-b border-line-soft pb-4" data-ytd="overview">
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-              <h3 className="font-serif text-[1.05rem] font-semibold text-forest-900">{t('overview.trade.ytd.title', { y: ytdYear })}</h3>
-              <span className="text-[0.78rem] text-muted">{t('overview.trade.ytd.sub', { py: ytdYear - 1 })}</span>
+              <h3 className="font-serif text-[1.05rem] font-semibold text-forest-900">{ytdSide.is_current_year ? t('overview.trade.ytd.title', { y: ytdSide.year }) : ytdSide.year}</h3>
+              <span className="text-[0.78rem] text-muted">{t('overview.trade.ytd.sub', { py: ytdSide.prev_year })}</span>
             </div>
             <div className="mt-2 grid grid-cols-1 gap-x-8 gap-y-5 md:grid-cols-2">
-              <YtdSide side={ytd.importers} title={t('overview.trade.importers')} />
-              <YtdSide side={ytd.exporters} title={t('overview.trade.exporters')} />
+              <YtdSide side={ytd.importers} title={t('overview.trade.importers')} year={ytdSide.year} />
+              <YtdSide side={ytd.exporters} title={t('overview.trade.exporters')} year={ytdSide.year} />
             </div>
             <p className="mt-2 text-[0.76rem] leading-snug text-muted">{t('overview.trade.ytd.note')}</p>
           </div>

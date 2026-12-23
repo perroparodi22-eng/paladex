@@ -64,42 +64,22 @@ function SearchBox({ value, onChange }: { value: string; onChange: (q: string) =
   )
 }
 
-function useTypeLabel() {
-  const { t } = useI18n()
-  return (k: string) => {
-    const key = `regulations.type.${k}`
-    const v = t(key)
-    return v === key ? k.replace(/_/g, ' ') : v
-  }
-}
-
-function useJurisdictionLabel() {
-  const { t } = useI18n()
-  return (k: string) => {
-    const key = `regulations.j.${k}`
-    const v = t(key)
-    return v === key ? k : v
-  }
-}
-
 function DocItem({ doc }: { doc: RegulationDoc }) {
   const { t, lang } = useI18n()
-  const { country } = useLabels()
-  const typeLabel = useTypeLabel()
-  const jLabel = useJurisdictionLabel()
+  const { country, docType, issuer } = useLabels()
   const [open, setOpen] = useState(false)
   return (
     <article className="grid gap-x-5 gap-y-1 px-5 py-4 md:grid-cols-[7.5rem_minmax(0,1fr)]">
       <div className="text-[0.86rem] text-muted">
         <div className="num text-charcoal-soft">{fmtDate(doc.published_at, lang)}</div>
         <div className="mt-1 flex flex-wrap gap-1">
-          <Badge tone="forest">{jLabel(doc.jurisdiction)}</Badge>
+          <Badge tone="forest">{issuer(doc.jurisdiction)}</Badge>
         </div>
       </div>
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={doc.doc_type === 'antidumping' || doc.doc_type === 'tariff' ? 'gold' : doc.doc_type === 'food_safety_notification' ? 'down' : 'neutral'}>
-            {typeLabel(doc.doc_type)}
+            {docType(doc.doc_type)}
           </Badge>
           {doc.ad_cases.map((c) => (
             <Badge key={c.origin_iso3} tone="outline" title={c.product}>
@@ -169,9 +149,7 @@ function SourcesStatus({ sources }: { sources: DocSource[] }) {
 
 export function DocumentsPanel() {
   const { t, lang } = useI18n()
-  const { country } = useLabels()
-  const typeLabel = useTypeLabel()
-  const jLabel = useJurisdictionLabel()
+  const { country, docType, issuer } = useLabels()
   const f = useDocFilters()
   const { state } = f
 
@@ -193,9 +171,9 @@ export function DocumentsPanel() {
   const facets = first?.facets
   const jurisdictions = facets?.jurisdictions ?? []
   const jOptions = [{ value: '', label: t('regulations.docs.allJurisdictions') },
-    ...jurisdictions.map((j) => ({ value: j.key, label: `${jLabel(j.key)} (${fmtNumber(j.count, lang)})` }))]
+    ...jurisdictions.map((j) => ({ value: j.key, label: `${issuer(j.key)} (${fmtNumber(j.count, lang)})` }))]
   if (state.jurisdiction && !jurisdictions.some((j) => j.key === state.jurisdiction)) {
-    jOptions.push({ value: state.jurisdiction, label: jLabel(state.jurisdiction) })
+    jOptions.push({ value: state.jurisdiction, label: issuer(state.jurisdiction) })
   }
   const nothingAtAll = first !== undefined && !f.hasFilters && first.total === 0
   const badFilters = list.error instanceof ApiError && list.error.status === 400
@@ -217,8 +195,8 @@ export function DocumentsPanel() {
               <span className="label">{t('regulations.docs.type')}</span>
               <select className="field pr-8" value={state.docType} onChange={(e) => f.update({ docType: e.target.value })}>
                 <option value="">{t('regulations.docs.allTypes')}</option>
-                {(facets?.doc_types ?? []).map((d) => <option key={d.key} value={d.key}>{typeLabel(d.key)} ({d.count})</option>)}
-                {state.docType && !facets?.doc_types.some((d) => d.key === state.docType) && <option value={state.docType}>{typeLabel(state.docType)}</option>}
+                {(facets?.doc_types ?? []).map((d) => <option key={d.key} value={d.key}>{docType(d.key)} ({d.count})</option>)}
+                {state.docType && !facets?.doc_types.some((d) => d.key === state.docType) && <option value={state.docType}>{docType(state.docType)}</option>}
               </select>
             </label>
             <label className="block">

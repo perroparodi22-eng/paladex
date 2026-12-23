@@ -24,11 +24,14 @@ from ..models import (
     TradeFlowObservation,
 )
 from ..reference.varieties import CORE_VARIETIES, LABELS
+from . import memo
 from .common import age_hours, freshness, get_setting, iso, set_setting, show_demo
 
 router = APIRouter(tags=["meta"])
 
-_collect_state: dict = {"running": False, "started_at": None, "keys": None, "results": None}
+# `keys`: the sources asked for by name (None = all). `done` of `total` sources read; `current`: the one being read.
+_collect_state: dict = {"running": False, "started_at": None, "finished_at": None, "keys": None,
+                        "done": 0, "total": 0, "current": None}
 _collect_lock = threading.Lock()
 
 PRICE_TYPE_LABELS = {
@@ -186,7 +189,7 @@ class CollectRequest(BaseModel):
 
 
 def _collect_state_public() -> dict:
-    return {k: (iso(v) if k == "started_at" else v) for k, v in _collect_state.items()}
+    return {k: iso(v) for k, v in _collect_state.items()}
 
 
 def start_collection(keys: list[str] | None = None, force: bool = False, trigger: str = "manual") -> bool:
@@ -197,13 +200,17 @@ def start_collection(keys: list[str] | None = None, force: bool = False, trigger
     with _collect_lock:
         if _collect_state["running"]:
             return False
-        _collect_state.update(running=True, started_at=utcnow(), keys=keys, results=None)
+        _collect_state.update(running=True, started_at=utcnow(), keys=keys, done=0, total=0, current=None)
+
+    def progress(done: int, total: int, key: str | None) -> None:
+        _collect_state.update(done=done, total=total, current=key)
 
     def worker():
         try:
-            _collect_state["results"] = run_all(trigger=trigger, force=force, keys=keys)
+            with memo.update_running():
+                run_all(trigger=trigger, force=force, keys=keys, on_progress=progress)
         finally:
-            _collect_state["running"] = False
+            _collect_state.update(running=False, finished_at=utcnow(), current=None)
 
     threading.Thread(target=worker, name="paladex-collect", daemon=True).start()
     return True
@@ -217,11 +224,13 @@ def collect(body: CollectRequest):
 
 @router.get("/collect/status")
 def collect_status(db: Session = Depends(get_db)):
+    from ..collectors.runner import coverage
     from ..services.starter import first_run_state
 
+    # `coverage`: how many sources were read in the last day (the top bar says so when some were not).
     # `first_run` lets the interface explain the first minutes after installation (starter data
     # shown while this computer's first collection runs, or no data yet).
-    return {**_collect_state_public(), "first_run": first_run_state(db)}
+    return {**_collect_state_public(), "coverage": coverage(), "first_run": first_run_state(db)}
 
 
 class SettingsBody(BaseModel):

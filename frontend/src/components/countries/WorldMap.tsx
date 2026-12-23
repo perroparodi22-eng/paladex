@@ -1,41 +1,14 @@
-// Offline world choropleth: react-leaflet with NO tile layer. Country shapes come from the bundled
-// Natural Earth 1:110m TopoJSON (world-atlas); its ISO numeric ids are matched to our countries
-// through their M49 code. Grey = no data. Hover: sticky tooltip; click: country profile.
-import type { Feature, FeatureCollection, Geometry } from 'geojson'
+// Offline world choropleth: react-leaflet with NO tile layer. The bundled country shapes (shapes.ts)
+// are matched to our countries through their M49 code. Grey = no data. Hover: sticky tooltip; click:
+// country profile.
+import type { Feature } from 'geojson'
 import type { GeoJSON as LeafletGeoJSON, Layer, LeafletMouseEvent, Path, PathOptions } from 'leaflet'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { GeoJSON, MapContainer } from 'react-leaflet'
-import { feature } from 'topojson-client'
-import type { GeometryCollection, Topology } from 'topojson-specification'
-import worldData from 'world-atlas/countries-110m.json'
 import { BORDER, NO_DATA } from './choropleth'
+import { COUNTRY_SHAPES, type CountryShape } from './shapes'
 import type { CountryListItem } from './types'
 import './map.css'
-
-type AtlasProps = { name: string }
-type AtlasFeature = Feature<Geometry, AtlasProps>
-
-const topo = worldData as unknown as Topology<{ countries: GeometryCollection<AtlasProps> }>
-const WORLD = feature(topo, topo.objects.countries) as FeatureCollection<Geometry, AtlasProps>
-
-/** Rings crossing the antimeridian (Russia's Chukotka, Fiji) jump from +180 to -180 and would be
- * drawn as streaks across the whole map: shift their western points by +360° instead. */
-function unwrapRing(ring: number[][]): number[][] {
-  const crosses = ring.some((p, i) => i > 0 && Math.abs(p[0] - ring[i - 1][0]) > 180)
-  return crosses ? ring.map(([x, y]) => [x < 0 ? x + 360 : x, y]) : ring
-}
-
-function unwrap(g: Geometry): Geometry {
-  if (g.type === 'Polygon') return { ...g, coordinates: g.coordinates.map(unwrapRing) }
-  if (g.type === 'MultiPolygon') return { ...g, coordinates: g.coordinates.map((poly) => poly.map(unwrapRing)) }
-  return g
-}
-
-// Antarctica (010) is dropped: no honey trade, and it would take a third of the map.
-const FEATURES: FeatureCollection<Geometry, AtlasProps> = {
-  ...WORLD,
-  features: WORLD.features.filter((f) => f.id !== '010').map((f) => ({ ...f, geometry: unwrap(f.geometry) })),
-}
 
 const BOUNDS: [[number, number], [number, number]] = [[-56, -170], [80, 190]]
 const MAX_BOUNDS: [[number, number], [number, number]] = [[-75, -230], [88, 230]]
@@ -64,9 +37,9 @@ export function WorldMap({ items, fillOf, tooltipOf, onSelect, styleKey, height 
   latest.current = { byM49, fillOf, tooltipOf, onSelect }
   const geoRef = useRef<LeafletGeoJSON | null>(null)
 
-  const itemOf = (f: AtlasFeature | undefined) => (f?.id !== undefined ? latest.current.byM49.get(Number(f.id)) : undefined)
+  const itemOf = (f: CountryShape | undefined) => (f?.id !== undefined ? latest.current.byM49.get(Number(f.id)) : undefined)
 
-  const style = useCallback((f?: AtlasFeature): PathOptions => {
+  const style = useCallback((f?: CountryShape): PathOptions => {
     const c = itemOf(f)
     return {
       fillColor: c ? latest.current.fillOf(c) : NO_DATA,
@@ -81,7 +54,7 @@ export function WorldMap({ items, fillOf, tooltipOf, onSelect, styleKey, height 
     geoRef.current?.setStyle(style as (f?: Feature) => PathOptions)
   }, [styleKey, style])
 
-  const onEach = useCallback((f: AtlasFeature, layer: Layer) => {
+  const onEach = useCallback((f: CountryShape, layer: Layer) => {
     const c = itemOf(f)
     if (!c) return
     layer.bindTooltip(() => {
@@ -120,7 +93,7 @@ export function WorldMap({ items, fillOf, tooltipOf, onSelect, styleKey, height 
       <GeoJSON
         key={byM49.size}
         ref={geoRef}
-        data={FEATURES as FeatureCollection}
+        data={COUNTRY_SHAPES}
         style={style as (f?: Feature) => PathOptions}
         onEachFeature={onEach as (f: Feature, l: Layer) => void}
       />

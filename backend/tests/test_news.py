@@ -347,9 +347,20 @@ def test_rss_collector_end_to_end(run_with_routes, session_factory, frozen_now):
         assert club.relevance_score < crop.relevance_score
 
 
-def test_collector_malformed_feed_is_partial(run_with_routes, frozen_now):
+def test_collector_malformed_but_readable_feed_is_complete(run_with_routes, frozen_now, caplog):
+    """A slip in the publisher's XML that costs no article is noted in the log, not on the sources page."""
+    caplog.set_level("INFO", logger="paladex.collectors")
     res = run_with_routes("news_foodnavigator", {"https://www.foodnavigator.com/": fixture_bytes("news/malformed_rss.xml")})
-    assert res["status"] == "partial" and res["new"] == 2
+    assert res["status"] == "success" and res["new"] == 2 and res["warnings"] == []
+    assert any("malformato" in m for m in caplog.messages)
+
+
+def test_collector_feed_without_a_readable_entry_is_partial(run_with_routes, frozen_now):
+    feed = (b'<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>x</title>'
+            b"<item><title>No link here</title></item><item><link>https://example.com/a</link></item></channel></rss>")
+    res = run_with_routes("news_foodnavigator", {"https://www.foodnavigator.com/": feed})
+    assert res["status"] == "partial" and res["new"] == 0
+    assert res["warnings"] == ["Nessun articolo leggibile nel feed (Voce 1 senza titolo o link: ignorata)"]
 
 
 def test_collector_html_instead_of_feed_fails(run_with_routes):
@@ -771,7 +782,9 @@ def test_chinese_headline_is_tagged_and_scored():
     assert {"prices", "trade", "tariffs"} <= set(r.topics)
     assert r.score >= 60
     assert ns.tag_countries("中国和越南的蜂蜜") == ["CHN", "VNM"]
-    assert "IND" not in ns.tag_countries("印度尼西亚蜂蜜进口")       # Indonesia is not India
+    assert ns.tag_countries("印度尼西亚蜂蜜进口") == ["IDN"]         # Indonesia is not India
+    assert ns.tag_countries("越南非法蜂蜜") == ["VNM"]               # "illegal honey from Vietnam", not South Africa
+    assert ns.tag_countries("人工智利用于养蜂") == []                 # not Chile
     assert ns.analyse("中国蜂蜜出口十万吨", language="zh").factors["bulk"] is True
     assert ns.analyse("欧盟蜂蜜进口新规", language="zh").factors["eu"] is True
 

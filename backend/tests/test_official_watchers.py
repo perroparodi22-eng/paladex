@@ -44,6 +44,8 @@ ART_APICULTURA = "mapa-lanca-programa-de-boas-praticas-na-apicultura-ilustrativo
 ART_EXPORTACOES = "exportacoes-de-mel-natural-crescem-no-terceiro-trimestre-ilustrativo"
 ART_PNCRC = "mapa-publica-resultados-do-pncrc-para-mel-e-pescado-ilustrativo"
 DOU_PORTARIA = "portaria-sda/mapa-n-9.901-de-30-de-outubro-de-2026-ilustrativa-999000001"
+DOU_PORTARIA_PAGE = ("https://pesquisa.in.gov.br/imprensa/jsp/visualiza/index.jsp?jornal=515&pagina=12"
+                     "&data=03/11/2026")
 DOU_IN = "instrucao-normativa-sda/mapa-n-9.904-de-20-de-outubro-de-2026-ilustrativa-999000004"
 
 
@@ -428,7 +430,7 @@ def test_dou_search_results():
     portaria = by[DOU_PORTARIA]
     assert portaria.title == "PORTARIA SDA/MAPA Nº 9.901, DE 30 DE OUTUBRO DE 2026 (ilustrativa)"
     assert portaria.published_at == date(2026, 11, 3) and portaria.art_type == "Portaria"
-    assert portaria.url == "https://www.in.gov.br/web/dou/-/" + DOU_PORTARIA
+    assert portaria.url == DOU_PORTARIA_PAGE
     assert "<span" not in portaria.excerpt and "exportação de mel e produtos apícolas" in portaria.excerpt
     assert portaria.is_mapa and (portaria.edition, portaria.page, portaria.section) == ("210", "12", "DO1")
     despacho = by["despacho-n-9.902-de-29-de-outubro-de-2026-ilustrativo-999000002"]
@@ -466,6 +468,15 @@ def test_dou_bad_rows_are_skipped_with_a_problem():
     acts, problems = ow.parse_dou_search(html)
     assert [a.url_title for a in acts] == ["portaria-1"] and acts[0].published_at is None and acts[0].is_mapa
     assert len(problems) == 2 and "not a date" in problems[1]
+
+
+def test_dou_act_url():
+    """The printed page (section 1, ordinary edition); the web version when it cannot be told."""
+    day = date(2025, 12, 19)
+    assert ow.dou_act_url("portaria-1", "DO1", "76", day) == (
+        "https://pesquisa.in.gov.br/imprensa/jsp/visualiza/index.jsp?jornal=515&pagina=76&data=19/12/2025")
+    for section, page, d in (("DO1E", "76", day), (None, "76", day), ("DO1", None, day), ("DO1", "76", None)):
+        assert ow.dou_act_url("portaria-1", section, page, d) == "https://www.in.gov.br/web/dou/-/portaria-1"
 
 
 def test_dou_window():
@@ -687,7 +698,7 @@ def test_mapa_end_to_end(run_with_routes, session_factory, pin_today):
 
         portaria = items[f"dou:{DOU_PORTARIA}"]                        # in two DOU queries, stored once
         assert portaria.status == "published" and portaria.doc_type == "export_rule"
-        assert portaria.url == "https://www.in.gov.br/web/dou/-/" + DOU_PORTARIA
+        assert portaria.url == DOU_PORTARIA_PAGE
         assert portaria.extra["art_type"] == "Portaria" and portaria.extra["search"] == {"q": '"mel"', "window": "ano"}
         assert portaria.extra["issuing_body"].startswith("Ministério da Agricultura e Pecuária")
         assert items[f"dou:{DOU_IN}"].doc_type == "residue_alert"
@@ -1056,6 +1067,29 @@ def test_mapa_news_drift_fails_the_run_but_keeps_the_dou(run_with_routes, sessio
     with session_factory() as s:
         assert set(_items(s, "br_mapa_honey")) == {f"dou:{DOU_PORTARIA}", f"dou:{DOU_IN}"}
         assert "mapa_news_complete" not in _state(s, "br_mapa_honey")
+
+
+def test_dou_in_maintenance_is_said_plainly_and_read_later(run_with_routes, session_factory, pin_today):
+    """Since late November 2026 the search answers with the publisher's home page and its notice
+    (excerpt of the page of 23 Dec 2026). That is not an error of Paladex: the news are read, the
+    run is partial, and the acts missed are asked for when the search is back."""
+    pin_today(date(2026, 10, 20))
+    ok = run_with_routes("br_mapa_honey", mapa_routes())
+    assert ok["status"] == "success", ok
+    with session_factory() as s:                     # as stored before December 2026
+        act = _items(s, "br_mapa_honey")[f"dou:{DOU_PORTARIA}"]
+        act.url = "https://www.in.gov.br/web/dou/-/" + DOU_PORTARIA
+        s.commit()
+    pin_today(date(2026, 12, 23))
+    notice = fx("real/dou_manutencao_2026-12-23.html")
+    res = run_with_routes("br_mapa_honey", mapa_routes({DOU: notice}))
+    assert res["status"] == "partial" and len(res["warnings"]) == 1, res
+    assert "maintenance" in res["warnings"][0] and "2026-10-20" in res["warnings"][0]
+    with session_factory() as s:
+        state = _state(s, "br_mapa_honey")
+        assert state["dou_complete"] == "2026-10-20" and state["mapa_news_complete"] == "2026-12-23"
+        assert _items(s, "br_mapa_honey")[f"dou:{DOU_PORTARIA}"].url == DOU_PORTARIA_PAGE
+    assert ow.dou_window("2026-10-20", date(2026, 12, 23)) == "ano"
 
 
 def test_dou_drift_fails_the_run_but_keeps_the_news(run_with_routes, session_factory, pin_today):

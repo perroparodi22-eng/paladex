@@ -111,20 +111,16 @@ from typing import Any
 from dateutil.parser import isoparse
 
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, TradeFlow, Variety
-from ..models import PriceObservation, utcnow
+from ..models import PriceObservation, TradeFlowObservation, utcnow
 from ..reference.countries import AGGREGATES, country_name, lookup_iso3
 from .base import CollectContext, Collector, CollectorError, FetchResult, month_bounds
 from .trade_official import (
     MIN_UNIT_VALUE_WEIGHT_KG,
     Month,
-    _has_rows,
     _load_json,
-    _load_state,
     _norm_name,
     _num,
     _retire_absent,
-    _save_state,
-    _warn_once,
     month_label,
     resolve_country_name,
 )
@@ -493,17 +489,17 @@ class UkHmrcHoneyCollector(Collector):
     schedule = {"trigger": "cron", "day": "11-18", "day_of_week": "mon-fri", "hour": 11, "minute": 41}
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         lower = (today().year - DATE_LOOKBACK_YEARS) * 100 + 1
         dates = ctx.fetch(DATE_URL, params={"$filter": f"MonthId ge {lower}"}, headers=JSON_HEADERS,
                           title="HMRC uktradeinfo: months loaded (Date)")
         latest = parse_dates(dates.content)[-1]
         start, _ = window_for(latest)
         state["checked_at"] = utcnow().isoformat(timespec="seconds")
-        if not (ctx.force or not _has_rows(ctx) or state.get("latest_month") != month_label(latest)
+        if not (ctx.force or not ctx.has_rows(TradeFlowObservation) or state.get("latest_month") != month_label(latest)
                 or state.get("parser") != PARSER_VERSION or state.get("window_start") != month_label(start)):
             log.info("[%s] HMRC newest month %s already stored; nothing to pull", self.key, month_label(latest))
-            _save_state(ctx, state)
+            ctx.save_state(state)
             return
         pull = self._pull(ctx, state, latest)
         newest = self._store_all(ctx, state, pull)
@@ -512,7 +508,7 @@ class UkHmrcHoneyCollector(Collector):
                       "release": {"month": month_label(latest),
                                   "published": pull.release_date.isoformat() if pull.release_date else None,
                                   "url": pull.release_url}})
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     # ------------------------------------------------------------------ fetch
@@ -552,12 +548,12 @@ class UkHmrcHoneyCollector(Collector):
                             title=f"GOV.UK: UK overseas trade in goods statistics {slug} (release date)")
         except CollectorError as exc:
             doc = None
-            _warn_once(ctx, state, f"release:{slug}", f"HMRC release page for {slug} unreachable ({exc}): rows of the "
-                       "open periods are stored without publication date")
+            ctx.warn_once(state, f"release:{slug}", f"HMRC release page for {slug} unreachable ({exc}): rows of the "
+                          "open periods are stored without publication date")
         published = parse_govuk_release(doc.content, latest) if doc is not None and doc.status_code == 200 else None
         if doc is not None and published is None:
-            _warn_once(ctx, state, f"release:{slug}", f"No GOV.UK release page with a date for HMRC OTS {slug}: rows of "
-                       "the open periods are stored without publication date")
+            ctx.warn_once(state, f"release:{slug}", f"No GOV.UK release page with a date for HMRC OTS {slug}: rows of "
+                          "the open periods are stored without publication date")
         return published, (page if published else None)
 
     # ------------------------------------------------------------------ store
@@ -579,10 +575,10 @@ class UkHmrcHoneyCollector(Collector):
             raise CollectorError(f"uktradeinfo OTS: no honey rows for {month_label(start)}..{month_label(end)}; "
                                  "nothing stored")
         for si in sorted({r.suppression for r in rows} - {0}):
-            _warn_once(ctx, state, f"suppression:{si}",
-                       f"HMRC suppression index {si} on honey rows: "
-                       + ("quantities not published (stored as unknown)" if si in QUANTITY_SUPPRESSED
-                          else "partner detail may be withheld (kept as published)"))
+            ctx.warn_once(state, f"suppression:{si}",
+                          f"HMRC suppression index {si} on honey rows: "
+                          + ("quantities not published (stored as unknown)" if si in QUANTITY_SUPPRESSED
+                             else "partner detail may be withheld (kept as published)"))
         months = sorted({r.month for r in rows})
         newest = months[-1]
         if newest != pull.latest:
@@ -652,13 +648,13 @@ class UkHmrcHoneyCollector(Collector):
     def _report_unmapped(self, ctx: CollectContext, state: dict, c: HmrcCountry, how: str) -> None:
         label = f"{c.name or '?'} ({c.alpha or '-'}, HMRC {c.country_id})"
         if how == "aggregate":
-            _warn_once(ctx, state, f"aggregate:{c.country_id}",
-                       f"HMRC partner {label} is not a country: kept only in the total")
+            ctx.warn_once(state, f"aggregate:{c.country_id}",
+                          f"HMRC partner {label} is not a country: kept only in the total")
             return
         state.setdefault("unknown_partners", {})[str(c.country_id)] = {"code": c.alpha, "name": c.name, "how": how}
         why = "its published name points to another country" if how == "conflict" else "it has no ISO3 mapping"
-        _warn_once(ctx, state, f"partner:{c.country_id}:{how}",
-                   f"HMRC partner {label}: {why}; its rows stay in the total only until trade_uk is checked")
+        ctx.warn_once(state, f"partner:{c.country_id}:{how}",
+                      f"HMRC partner {label}: {why}; its rows stay in the total only until trade_uk is checked")
 
     def _extra(self, pull: _Pull, flow: str, agg: _Agg) -> dict:
         return {

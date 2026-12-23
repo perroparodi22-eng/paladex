@@ -48,7 +48,6 @@ source no longer reports is withdrawn (kept in the history, never deleted). A ch
 """
 from __future__ import annotations
 
-import copy
 import csv
 import hashlib
 import html as html_lib
@@ -69,7 +68,7 @@ from urllib.parse import urljoin, urlsplit
 from sqlalchemy import select
 
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, TradeFlow, Variety
-from ..models import AppSetting, PriceObservation, TradeFlowObservation, utcnow
+from ..models import PriceObservation, TradeFlowObservation, utcnow
 from ..reference.countries import COMTRADE_CODE_OVERRIDES, lookup_iso3
 from .base import CollectContext, Collector, CollectorError, month_bounds
 from .trade_official import (
@@ -102,40 +101,6 @@ def _norm(s: Any) -> str:
     s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode("ascii").lower()
     s = re.sub(r"[^a-z0-9]+", " ", s)
     return re.sub(r"\s+", " ", s).strip()
-
-
-def _state_key(source_key: str) -> str:
-    return f"collector_state:{source_key}"
-
-
-def _load_state(ctx: CollectContext) -> dict:
-    row = ctx.session.get(AppSetting, _state_key(ctx.source.key))
-    return copy.deepcopy(row.value) if row is not None and isinstance(row.value, dict) else {}
-
-
-def _save_state(ctx: CollectContext, state: dict) -> None:
-    row = ctx.session.get(AppSetting, _state_key(ctx.source.key))
-    if row is None:
-        ctx.session.add(AppSetting(key=_state_key(ctx.source.key), value=copy.deepcopy(state)))
-    else:
-        row.value = copy.deepcopy(state)          # a new object, so SQLAlchemy sees the JSON change
-    ctx.session.flush()
-
-
-def _warn_once(ctx: CollectContext, state: dict, token: str, message: str) -> None:
-    """`ctx.warn` the first time `token` is met (remembered in the state), then only log: a
-    condition that cannot change by itself must not mark every run partial."""
-    warned = state.setdefault("warned", [])
-    if token in warned:
-        log.info("[%s] %s", ctx.source.key, message)
-        return
-    warned.append(token)
-    ctx.warn(message)
-
-
-def _has_rows(ctx: CollectContext) -> bool:
-    T = TradeFlowObservation
-    return ctx.session.scalar(select(T.id).where(T.source_id == ctx.source.id).limit(1)) is not None
 
 
 def _retire_absent(ctx: CollectContext, *, prefix: str, months: Iterable[str], present: set[str],
@@ -511,7 +476,7 @@ class UyHoneyExportsCollector(Collector):
     schedule = {"trigger": "cron", "day_of_week": "wed", "hour": 7, "minute": 15}
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         ref = today()
         total_doc, total, year = self._query_total(ctx, ref.year)
         monthly = sie_monthly(total, "monthly total", ref)
@@ -521,8 +486,8 @@ class UyHoneyExportsCollector(Collector):
             ctx.warn(f"Uruguay XXI SIE returned no honey export month to store for {total.first_year}-{total.last_year}")
             return
         signature = self._signature(monthly)
-        if (not ctx.force and _has_rows(ctx) and state.get("backfill_done") and state.get("signature") == signature
-                and state.get("parser_version") == SIE_PARSER_VERSION):
+        if (not ctx.force and ctx.has_rows(TradeFlowObservation) and state.get("backfill_done")
+                and state.get("signature") == signature and state.get("parser_version") == SIE_PARSER_VERSION):
             log.info("[%s] SIE honey totals unchanged (%s); destinations not re-read", self.key, monthly.coverage_label)
             return
         raw_total, _ = ctx.store_raw(total_doc.url, sie_extract(total_doc.content),
@@ -579,7 +544,7 @@ class UyHoneyExportsCollector(Collector):
             "year_queried": year, "backfill_done": True, "parser_version": SIE_PARSER_VERSION,
             "pulled_at": utcnow().isoformat(timespec="seconds"), "destinations": sorted(destinations),
         })
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     # ------------------------------------------------------------------ queries
@@ -628,7 +593,7 @@ class UyHoneyExportsCollector(Collector):
         else:
             msg = (f"Uruguay XXI SIE destination {name!r} (code {code}) is not a country Paladex can map (free zone, "
                    "special customs area or unknown code); its rows are skipped (the World total includes them)")
-        _warn_once(ctx, state, f"partner:{name}:{code}", msg)
+        ctx.warn_once(state, f"partner:{name}:{code}", msg)
 
     def _pull_destination(self, ctx: CollectContext, state: dict, year: int, iso: str, how: str, name: str,
                           code: str | None, annual: list[float | None], by_dest: SieTable, total: SieMonthly,
@@ -1086,12 +1051,12 @@ class ClHoneyExportsCollector(Collector):
     schedule = {"trigger": "cron", "day_of_week": "tue", "hour": 7, "minute": 50}
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         page = ctx.fetch(CL_DUS_PAGE_URL, headers={"Accept": "text/html"}, store=False)
         listing = parse_cl_dus_listing(page.content)
         ops = self._operation_types(ctx, state, listing)
         newest = max(listing.years)
-        reparse = ctx.force or state.get("parser_version") != CL_PARSER_VERSION or not _has_rows(ctx)
+        reparse = ctx.force or state.get("parser_version") != CL_PARSER_VERSION or not ctx.has_rows(TradeFlowObservation)
         self._names: dict[int, str] | None = None
         self._stats_links: dict[tuple[str, int], str] | None = None
         latest = self._parse_month(state.get("latest_month"))
@@ -1115,13 +1080,13 @@ class ClHoneyExportsCollector(Collector):
                 missing = [y for y in range(start[0], latest[0] + 1) if y not in listing.years]
                 if missing:
                     ctx.warn(f"Aduana Chile: no yearly file listed for {missing}; those months are not stored")
-            _save_state(ctx, state)
+            ctx.save_state(state)
             ctx.checkpoint()
         if latest is not None:
             state["latest_month"] = month_label(latest)
         state.update({"backfill_done": True, "parser_version": CL_PARSER_VERSION,
                       "pulled_at": utcnow().isoformat(timespec="seconds")})
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     @staticmethod
@@ -1131,14 +1096,14 @@ class ClHoneyExportsCollector(Collector):
 
     def _operation_types(self, ctx: CollectContext, state: dict, listing: ClDusListing) -> frozenset[int]:
         if listing.operation_types is None:
-            _warn_once(ctx, state, "ops:unreadable",
-                       "Aduana Chile: the list of export operation types is no longer readable on the page; the "
-                       f"known list {list(CL_EXPORT_OPERATION_TYPES)} is used")
+            ctx.warn_once(state, "ops:unreadable",
+                          "Aduana Chile: the list of export operation types is no longer readable on the page; the "
+                          f"known list {list(CL_EXPORT_OPERATION_TYPES)} is used")
             return frozenset(CL_EXPORT_OPERATION_TYPES)
         if tuple(sorted(listing.operation_types)) != tuple(sorted(CL_EXPORT_OPERATION_TYPES)):
-            _warn_once(ctx, state, "ops:" + ",".join(map(str, sorted(listing.operation_types))),
-                       f"Aduana Chile now lists export operation types {list(listing.operation_types)} (was "
-                       f"{list(CL_EXPORT_OPERATION_TYPES)}): the page's list is used")
+            ctx.warn_once(state, "ops:" + ",".join(map(str, sorted(listing.operation_types))),
+                          f"Aduana Chile now lists export operation types {list(listing.operation_types)} (was "
+                          f"{list(CL_EXPORT_OPERATION_TYPES)}): the page's list is used")
         return frozenset(listing.operation_types)
 
     # ------------------------------------------------------------------ files
@@ -1199,8 +1164,8 @@ class ClHoneyExportsCollector(Collector):
             return None
         file_date = _http_date(self._headers(doc.headers).get("last_modified"))
         if file_date is None:
-            _warn_once(ctx, state, f"no_date:{year}", f"Aduana Chile: {url} has no Last-Modified date; rows are stored "
-                                                     "without publication date")
+            ctx.warn_once(state, f"no_date:{year}", f"Aduana Chile: {url} has no Last-Modified date; rows are stored "
+                                                    "without publication date")
         title = (f"Aduana Chile – Base de datos Operaciones de Salida {year}: rows of SACH 0409* "
                  f"(extract of {url.rsplit('/', 1)[-1]}{' / ' + parsed.member if parsed.member else ''})")
         raw_id, unchanged = ctx.store_raw(url, parsed.extract, "text/csv", title=title, published_at=file_date)
@@ -1264,9 +1229,9 @@ class ClHoneyExportsCollector(Collector):
             agg.rows += 1
         for (iso, month), agg in aggs.items():
             if not agg.net_ok:
-                _warn_once(ctx, state, f"net:{iso}:{year}-{month:02d}",
-                           f"Aduana Chile {year}-{month:02d} {iso}: a honey row is not declared in KN (net kg) or its "
-                           "quantity is unreadable; stored without net weight")
+                ctx.warn_once(state, f"net:{iso}:{year}-{month:02d}",
+                              f"Aduana Chile {year}-{month:02d} {iso}: a honey row is not declared in KN (net kg) or its "
+                              "quantity is unreadable; stored without net weight")
         present: set[str] = set()
         dus_months = set(state.get("dus_months", []))
         for (iso, month), agg in sorted(aggs.items(), key=lambda kv: (kv[0][1], kv[0][0])):
@@ -1297,16 +1262,16 @@ class ClHoneyExportsCollector(Collector):
         else:
             msg = (f"Aduana Chile destination code {code} ({name or 'not in the code table'}) is not a country Paladex "
                    "can map (territory, free zone, ships' stores...); its rows are skipped")
-        _warn_once(ctx, state, f"partner:{code}:{name}", msg)
+        ctx.warn_once(state, f"partner:{code}:{name}", msg)
 
     # ------------------------------------------------------------- fallback
     def _fallback_year(self, ctx: CollectContext, state: dict, year: int, reason: str, latest: Month | None,
                        reparse: bool) -> Month | None:
         """A year whose DUS base cannot be opened: the monthly statistics workbooks (FOB and gross kg)
         for the months not already stored from the DUS base."""
-        _warn_once(ctx, state, f"fallback:{year}",
-                   f"Aduana Chile: {reason}, which Paladex cannot open; {year} is read from the monthly statistics "
-                   "workbooks instead (FOB and gross weight only: no net weight, no unit value)")
+        ctx.warn_once(state, f"fallback:{year}",
+                      f"Aduana Chile: {reason}, which Paladex cannot open; {year} is read from the monthly statistics "
+                      "workbooks instead (FOB and gross weight only: no net weight, no unit value)")
         if self._stats_links is None:
             page = ctx.fetch(CL_STATS_PAGE_URL, headers={"Accept": "text/html"}, store=False)
             self._stats_links = parse_cl_stats_listing(page.content)
@@ -1349,9 +1314,9 @@ class ClHoneyExportsCollector(Collector):
                     continue
                 if iso is None:
                     unsure.add(m)
-                    _warn_once(ctx, state, f"partner:stats:{country}",
-                               f"Aduana Chile statistics: destination {country!r} has no ISO3 mapping; its rows are "
-                               "skipped until it is added to trade_uruguay_chile._ES_NAMES_RAW")
+                    ctx.warn_once(state, f"partner:stats:{country}",
+                                  f"Aduana Chile statistics: destination {country!r} has no ISO3 mapping; its rows are "
+                                  "skipped until it is added to trade_uruguay_chile._ES_NAMES_RAW")
                     continue
                 agg = aggs.get((iso, m))
                 if agg is None:

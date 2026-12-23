@@ -18,13 +18,13 @@ Where the findings come from:
 
 The rule (``services.web_verify``): a finding is stored ONLY if Paladex itself opens ``source_url``
 and finds the quote and the number of ``value_as_published`` in the page text. A finding that fails
-is not stored and is listed in the run's warnings with the reason (page unreachable, the site refuses
-automated access, quote not found, number not found). Blocks, captchas and logins are never worked
+is not stored, is tried again at every run and is listed once in a run's warnings with the reason (page
+unreachable, the site refuses automated access, quote not found, number not found). Blocks, captchas and logins are never worked
 around. An excerpt of the page around the quote is archived (never the whole page).
 
 Re-checks. A stored finding is checked again on its page at most once every ``RECHECK_DAYS`` days. If
-the page later fails (gone, blocked, changed), the finding is KEPT, the failed check is noted in its
-``verification`` and the run warns; nothing is ever deleted. A changed seed entry becomes a new
+the page later fails (gone, blocked, changed), the finding is KEPT and the failed check is noted in its
+``verification`` (shown with the figure) and in the log; nothing is ever deleted. A changed seed entry becomes a new
 revision once verified; a seed entry withdrawn from the seed is retired (``is_current=False``, kept
 in history).
 """
@@ -355,6 +355,7 @@ class WebFindingsCollector(Collector):
     def collect(self, ctx: CollectContext) -> None:
         countries = {c.iso3: c for c in ctx.session.scalars(select(Country))}
         checker = PageChecker(ctx)
+        state = ctx.load_state()            # the findings already reported as not verifiable
         seed = load_seed()
         seed_keys: set[str] = set()
         if seed.error:
@@ -370,17 +371,21 @@ class WebFindingsCollector(Collector):
                     ctx.warn(f"Seed finding {i} ({_label(f)}): the same figure is listed twice; the first is kept")
                     continue
                 seed_keys.add(key)
-                self._process(ctx, checker, f, key, extra={"found_by": FOUND_BY_SEED, "seed_compiled_on": seed.compiled_on})
+                self._process(ctx, checker, f, key, state,
+                              extra={"found_by": FOUND_BY_SEED, "seed_compiled_on": seed.compiled_on})
                 if i % CHECKPOINT_EVERY == 0:
                     ctx.checkpoint()
             self._retire_withdrawn(ctx, seed_keys)
+        ctx.save_state(state)
         ctx.checkpoint()
         self._recheck_stored(ctx, checker, skip=seed_keys)
         ctx.checkpoint()
-        self._ai_search(ctx, checker, countries, seed)
+        self._ai_search(ctx, checker, countries, seed, state)
+        ctx.save_state(state)
 
     # -------------------------------------------------------------- one finding
-    def _process(self, ctx: CollectContext, checker: PageChecker, f: dict, key: str, *, extra: dict) -> str:
+    def _process(self, ctx: CollectContext, checker: PageChecker, f: dict, key: str, state: dict, *,
+                 extra: dict) -> str:
         """Verify and store one finding. Returns new | revised | unchanged | fresh | kept | failed."""
         current = current_finding(ctx.session, ctx.source.id, key)
         same = current is not None and current.value_hash == value_hash(f)
@@ -396,11 +401,12 @@ class WebFindingsCollector(Collector):
                 current.verification = wv.add_check(current.verification, v)
                 current.last_seen_at = now
                 ctx.counters.count("unchanged")
-                ctx.warn(f"{_label(f)}: re-check on its page failed, finding kept as last verified "
+                ctx.note(f"{_label(f)}: re-check on its page failed, finding kept as last verified "
                          f"({_date(current.verified_at)}): {v.detail}")
                 return "kept"
             what = "changed figure not stored (the previous one stays)" if current is not None else "not stored"
-            ctx.warn(f"{_label(f)}: {what}: {v.detail} [{f['source_url'][:200]}]")
+            ctx.warn_once(state, f"{key}|{value_hash(f)}",
+                          f"{_label(f)}: {what}: {v.detail} [{f['source_url'][:200]}]")
             return "failed"
         raw_id = _store_excerpt(ctx, f, v)
         rng = f.get("range") or {}
@@ -442,11 +448,12 @@ class WebFindingsCollector(Collector):
                 r.verified_at = v.checked_at
                 r.raw_document_id = _store_excerpt(ctx, f, v)
             else:
-                ctx.warn(f"{_label(f)}: re-check on its page failed, finding kept as last verified "
+                ctx.note(f"{_label(f)}: re-check on its page failed, finding kept as last verified "
                          f"({_date(r.verified_at)}): {v.detail}")
 
     # -------------------------------------------------------------- AI web search (optional)
-    def _ai_search(self, ctx: CollectContext, checker: PageChecker, countries: dict[str, Country], seed: Seed) -> None:
+    def _ai_search(self, ctx: CollectContext, checker: PageChecker, countries: dict[str, Country], seed: Seed,
+                   warned: dict) -> None:
         from ..services import findings_ai as fa
 
         st = fa.ai_status(ctx.session, ctx.settings)
@@ -489,7 +496,7 @@ class WebFindingsCollector(Collector):
                 key = series_key(f)
                 if current_finding(ctx.session, ctx.source.id, key) is not None:
                     continue                    # already known (seed or an earlier search): never overwritten by the AI
-                outcome = self._process(ctx, checker, f, key, extra={
+                outcome = self._process(ctx, checker, f, key, warned, extra={
                     "found_by": FOUND_BY_AI, "provider": "anthropic", "model": model, "searched_at": ref.isoformat(),
                     "search_queries": res.queries[:10]})
                 if outcome in ("new", "revised"):

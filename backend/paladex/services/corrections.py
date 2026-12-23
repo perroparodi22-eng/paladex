@@ -54,7 +54,7 @@ from ..models import (
 )
 from ..models_corrections import CorrectionEvent
 from ..reference.countries import country_name
-from ..reference.varieties import variety_label
+from ..reference.varieties import honey_label
 from . import fx, ingest
 
 log = logging.getLogger(__name__)
@@ -222,7 +222,7 @@ def figure_label(table: str, row, lang: str = "it", field: str | None = None) ->
     if table == "price_observations":
         parts.append(country_name(row.origin_iso3, lang) or row.origin_label or "—")
         if row.variety and row.variety != "unspecified":
-            parts.append(variety_label(row.variety, lang))
+            parts.append(honey_label(row.variety, row.variety_raw, lang))
         if row.color_grade:
             parts.append(row.color_grade)
         pt = PRICE_TYPE_WORDS.get(row.price_type, {}).get(lang, row.price_type)

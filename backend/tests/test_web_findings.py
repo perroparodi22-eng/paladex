@@ -21,6 +21,7 @@ from paladex.collectors import runner
 from paladex.collectors import web_findings as wf
 from paladex.models import AppSetting, RawDocument, Source
 from paladex.models_findings import WebFinding
+from paladex.reference.countries import countries
 from paladex.services import findings_ai as fa
 from paladex.services import web_verify as wv
 
@@ -268,8 +269,8 @@ def test_page_gone_later_keeps_the_finding_and_notes_the_failed_check(db, online
     v = pdf[0].verification
     assert v["ok"] is False and v["reason"] == "unreachable" and v["kept_after_failed_check"] is True
     assert [c["ok"] for c in v["checks"]] == [True, False] and v["last_ok_at"]
-    assert any("ARG production 2026 (USDA FAS (Buenos Aires post)): re-check on its page failed, finding kept "
-               "as last verified" in w and "page not found (HTTP 404)" in w for w in res["warnings"])
+    # noted in the log only (nothing is missing), and what could never be verified is not reported again
+    assert not any("re-check" in w or "BRA production" in w or "CHL exports" in w for w in res["warnings"])
     # the HTML page still answers: its check is renewed
     html = current(db, source_url=HTML_URL)[0]
     assert [c["ok"] for c in html.verification["checks"]] == [True, True]
@@ -279,6 +280,17 @@ def test_offline_pc_judges_nothing(db, run_with_routes, seed_file):
     res = run_with_routes("web_findings", {})                     # every host unreachable and no internet
     assert res["status"] == "offline"
     assert current(db) == []
+
+
+def test_the_shipped_seed_has_no_unusable_entry():
+    """An entry the collector would refuse, or two entries of the same identity, would be reported at every run."""
+    seed = wf.load_seed()
+    valid = {c["iso3"] for c in countries()}
+    parsed = [wf.parse_finding(raw, valid) for raw in seed.findings]
+    assert seed.error is None and len(parsed) > 60
+    assert [problem for _, problem in parsed if problem] == []
+    keys = [wf.series_key(f) for f, _ in parsed]
+    assert len(keys) == len(set(keys))
 
 
 def test_missing_seed_is_a_warning(db, online, seed_file, tmp_path, monkeypatch):

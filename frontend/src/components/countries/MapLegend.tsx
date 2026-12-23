@@ -117,8 +117,10 @@ export function MapLegend({ metric, summary }: { metric: MapMetric; summary: Map
 export function MapBasis({ summary }: { summary: MapSummary }) {
   const { t, lang } = useI18n()
   if (!summary.years.length && !summary.sources.length) return null
-  const shown = summary.sources.slice(0, LEGEND_SOURCES)
-  const rest = summary.sources.slice(LEGEND_SOURCES)
+  // one source over the limit is named as well: "altre 1 fonti" would take the same room
+  const fits = summary.sources.length <= LEGEND_SOURCES + 1 ? summary.sources.length : LEGEND_SOURCES
+  const shown = summary.sources.slice(0, fits)
+  const rest = summary.sources.slice(fits)
   const restN = rest.reduce((a, s) => a + s.n, 0)
   return (
     <div className="flex flex-col gap-0.5 px-4 pb-2.5 text-[0.8rem] text-muted" data-map-basis>

@@ -187,7 +187,9 @@ def test_area_resolution_china_and_aggregates():
     smn = fs.resolve_area("186", "'891", "Serbia and Montenegro")            # predecessor, per research
     assert (smn.iso3, smn.canonical) == ("SRB", False)
     assert fs.resolve_area("178", "'232", "Eritrea").iso3 == "ERI"            # every ISO country is known
-    assert fs.resolve_area("15", "'058", "Belgium-Luxembourg").outcome == "unmapped"   # historical FAO area
+    assert fs.resolve_area("15", "'058", "Belgium-Luxembourg").outcome == "former"     # skipped on purpose
+    assert fs.resolve_area("261", None, "European Union (12) (excluding intra-trade)").outcome == "former"
+    assert fs.resolve_area("4999", "'998", "Atlantis").outcome == "unmapped"            # reported by the run
     assert fs.resolve_area("106", "'032", "Italy").outcome == "conflict"      # M49 and FAO code disagree
     assert fs.resolve_area("", None, "Viet Nam").iso3 == "VNM"
 

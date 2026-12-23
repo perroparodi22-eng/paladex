@@ -150,6 +150,12 @@ REQUIRED_BULK_COLUMNS = ("Area Code", "Area", "Item Code", "Element Code", "Elem
 # ---------------------------------------------------------------------------
 # Areas
 # ---------------------------------------------------------------------------
+# Areas that no list of today's countries can place: states that no longer exist (their successors report
+# on their own) and the EU in its earlier compositions. Skipped on purpose.
+FORMER_AREA_CODES = {
+    15: "Belgium-Luxembourg", 51: "Czechoslovakia", 62: "Ethiopia PDR", 206: "Sudan (former)", 228: "USSR",
+    248: "Yugoslav SFR", 261: "European Union (12)", 266: "European Union (15)", 268: "European Union (25)",
+}
 AGGREGATE_AREA_MIN = 5000                # 5000 World, 5100 Africa, 5707 EU27, 57070 ...
 SKIP_AREA_CODES: dict[int, str] = {
     351: "China (aggregate of 41 mainland, 96 Hong Kong, 128 Macao, 214 Taiwan)",
@@ -299,7 +305,7 @@ def least_firm(*statuses: str | None) -> str:
 @dataclass(frozen=True)
 class AreaMatch:
     iso3: str | None
-    outcome: str            # ok | aggregate | unmapped | conflict | malformed
+    outcome: str            # ok | aggregate | former | unmapped | conflict | malformed
     canonical: bool = False  # the FAO code is the one the country table holds for this ISO3
 
 
@@ -317,6 +323,8 @@ def resolve_area(code: Any, m49: Any = None, name: Any = None) -> AreaMatch:
     n = int(c)
     if n >= AGGREGATE_AREA_MIN or n in SKIP_AREA_CODES:
         return AreaMatch(None, "aggregate")
+    if n in FORMER_AREA_CODES:
+        return AreaMatch(None, "former")
     by_fao = AREA_OVERRIDES.get(n) or lookup_fao(n)
     canonical = by_fao is not None and _FAO_CODE_OF.get(by_fao) == n
     m = str(m49 or "").strip().lstrip("'")    # bulk files print M49 with a leading apostrophe ('032)

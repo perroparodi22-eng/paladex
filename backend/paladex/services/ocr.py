@@ -27,6 +27,8 @@ import shutil
 import subprocess
 from functools import lru_cache
 
+from ..pages_first import step_by_step
+
 log = logging.getLogger(__name__)
 
 DEFAULT_DPI = 300
@@ -81,7 +83,7 @@ def ocr_pdf(content: bytes, *, dpi: int = DEFAULT_DPI, max_pages: int = MAX_PAGE
 
         pages: list[bytes] = []
         with pdfplumber.open(io.BytesIO(content)) as pdf:
-            for page in pdf.pages[:max_pages]:
+            for page in step_by_step(pdf.pages[:max_pages]):
                 img = page.to_image(resolution=dpi).original.convert("L")
                 buf = io.BytesIO()
                 img.save(buf, format="PNG")

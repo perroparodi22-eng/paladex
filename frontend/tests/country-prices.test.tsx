@@ -66,7 +66,7 @@ test('country page, simple view: the prices by kind in euro per kilo, each numbe
   assert.equal(s.split('15,13 €/kg').length - 1, 1)                            // not twice (FAO repeats Eurostat)
   assert.match(html, /data-fix-value="67235"/)
   assert.match(s, /con destinazione Stati Uniti/)
-  assert.match(s, /4,10 €\/kg .*gen 2025 Dato di gen 2025: non recente/)          // an old figure says so
+  assert.match(s, /4,10 €\/kg .*gen 2025 gen 2025: dato non recente/)          // an old figure says so
   assert.match(s, /Altri 5 prezzi/)
   assert.doesNotMatch(s, /Un altro prezzo/)                                    // FAO's copy is not "one more price"
   assert.match(html, /href="\/prezzi\?tipo=export_unit_value&amp;origini=DEU"/)
@@ -84,6 +84,23 @@ test('country page, simple view: the prices by kind in euro per kilo, each numbe
     setMirrorMode(null)
   }
   assert.match(text(show(p, 'en')), /^Honey prices The latest price of each kind, in euro per kilo\./)
+})
+
+// 23 Dec 2026: Italy's page showed one line "Altra" for three different honeys (Siena's selected honey, Cuneo's
+// rhododendron and high-mountain wildflower) and "Altra" again for ISMEA's Sulla.
+test('honeys of the kind "other" stay apart, each under the name its publisher gives it', () => {
+  const it = (raw: string, eur: number, over: Partial<PriceRow> = {}) => price({ price_type: 'wholesale_bulk', variety: 'other', variety_raw: raw,
+    market_iso3: 'ITA', unit: 'kg', price_value: eur, eur_per_kg: eur, row_id: Math.round(eur * 100), period_label: '2026-10', period_end: '2026-10-31', frequency: 'M', ...over })
+  const rows = [it('Miele (selezionati)', 8.25), it('Rododendro', 8), it('RODODENDRO', 7.9), it('Millefiori di Alta Montagna', 7.25), it('Miele - Sulla', 4),
+    it('Honey Dew', 5, { variety: 'honeydew' }), it('Melata d\'abete', 8.5, { variety: 'honeydew' }), it('Miele - Millefiori', 4.1, { variety: 'polyflora' })]
+  assert.deepEqual(pickCountryPrices(rows, '2026-11-11').map((r) => r.price_value), [8.25, 8, 7.25, 4, 5, 8.5, 4.1])
+  const shown = (lang: 'it' | 'en') => text(show(profile([{ price_type: 'wholesale_bulk', rows, count: 8, latest_period_label: '2026-10', link: '/prezzi' }]), lang))
+  const s = shown('it')
+  for (const name of ['Miele \\(selezionati\\)', 'Rododendro', 'Millefiori di Alta Montagna', 'Sulla', 'Melata', "Melata d'abete", 'Millefiori']) {
+    assert.match(s, new RegExp(`(^|[a-z.0-9)] )${name} (nei|in|sul|venduto) `), name)
+  }
+  assert.doesNotMatch(s, /Altra|Honey Dew|Miele - /)
+  assert.match(shown('en'), /Honeydew .*Multifloral \(polyflora\)/)
 })
 
 test('a country with no price says so in words instead of an empty space', () => {

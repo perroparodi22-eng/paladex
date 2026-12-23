@@ -60,7 +60,7 @@ export default function Alerts() {
 
   const ruleList = rules.data?.rules ?? []
   const active = ruleList.filter((r) => r.enabled).length
-  const lastCheck = rules.data?.last_checked_at ?? null
+  const lastCheck = rules.data?.last_checked_at
   const busy = toggle.isPending || remove.isPending
 
   const edit = (r: AlertRule | 'new') => {
@@ -107,7 +107,7 @@ export default function Alerts() {
         <StatTile label={t('alerts.stat.rules')} value={rules.data ? active : '—'}
           sub={rules.data ? t('alerts.stat.rulesOf', { n: ruleList.length }) : undefined} />
         <StatTile label={t('alerts.stat.lastCheck')}
-          value={<span className="font-sans text-[1.45rem]" title={lastCheck ? fmtDateTime(lastCheck, lang) : undefined}>{lastCheck ? fmtAgo(lastCheck, lang) : t('alerts.never')}</span>}
+          value={<span className="font-sans text-[1.45rem]" title={lastCheck ? fmtDateTime(lastCheck, lang) : undefined}>{lastCheck ? fmtAgo(lastCheck, lang) : rules.data ? t('alerts.never') : '—'}</span>}
           sub={t('alerts.stat.lastCheckSub')} />
       </div>
 

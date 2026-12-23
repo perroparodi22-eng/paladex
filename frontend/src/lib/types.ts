@@ -38,11 +38,19 @@ export interface SourceInfo extends SourceBrief {
   hours_since_check: number | null; freshness: Freshness; counts: Record<string, number>
 }
 
+/** The collection in progress, or the last one since the app was started. */
 export interface CollectState {
   running: boolean
   started_at: string | null
+  finished_at: string | null
+  /** The sources asked for (null = all the enabled ones). */
   keys: string[] | null
-  results: unknown
+  /** Sources read so far, of `total`; `current` is the one being read now. */
+  done: number
+  total: number
+  current: string | null
+  /** Enabled sources read to the end in the last `hours` (GET /collect/status only). */
+  coverage?: { read: number; sources: number; hours: number }
   /** First minutes after installation (GET /collect/status only). */
   first_run?: FirstRunState
 }

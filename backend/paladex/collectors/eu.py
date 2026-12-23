@@ -36,8 +36,9 @@ from dateutil.parser import isoparse
 from sqlalchemy import select
 
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, TradeFlow, Variety
-from ..models import AppSetting, PriceObservation, RegulationItem, Report, TradeFlowObservation, utcnow
-from ..reference.countries import country_name, lookup_iso3
+from ..models import PriceObservation, RegulationItem, Report, TradeFlowObservation, utcnow
+from ..pages_first import step_by_step
+from ..reference.countries import EU_MEMBERS, country_name, lookup_iso3
 from .base import CollectContext, Collector, CollectorError, FetchResult, Offline, month_bounds, year_bounds
 
 log = logging.getLogger(__name__)
@@ -132,31 +133,11 @@ def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
     return idx // 12, idx % 12 + 1
 
 
-def _get_state(session, key: str) -> dict:
-    row = session.get(AppSetting, f"collector_state:{key}")
-    return dict(row.value) if row is not None and isinstance(row.value, dict) else {}
-
-
-def _set_state(session, key: str, value: dict) -> None:
-    """Small per-collector bookkeeping (not observations): e.g. the last Comext vintage seen."""
-    full_key = f"collector_state:{key}"
-    value = json.loads(json.dumps(value))       # a fresh object, so the JSON column sees the change
-    row = session.get(AppSetting, full_key)
-    if row is None:
-        session.add(AppSetting(key=full_key, value=value))
-    else:
-        row.value = value
-
-
 def _iso_date(value: Any) -> date | None:
     try:
         return date.fromisoformat(str(value)[:10]) if value else None
     except ValueError:
         return None
-
-
-def _has_rows(ctx: CollectContext, model) -> bool:
-    return ctx.session.scalar(select(model.id).where(model.source_id == ctx.source.id).limit(1)) is not None
 
 
 # ===========================================================================
@@ -303,9 +284,6 @@ HONEY_CN8 = "04090000"
 # kB, about one second) and well inside the API's size limits.
 EU_MEMBER_CODES = ["AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GR", "HR", "HU", "IE",
                    "IT", "LT", "LU", "LV", "MT", "NL", "PL", "PT", "RO", "SE", "SI", "SK"]
-EU_MEMBER_ISO3 = frozenset({"AUT", "BEL", "BGR", "CYP", "CZE", "DEU", "DNK", "EST", "ESP", "FIN", "FRA", "GRC",
-                            "HRV", "HUN", "IRL", "ITA", "LTU", "LUX", "LVA", "MLT", "NLD", "POL", "PRT", "ROU",
-                            "SWE", "SVN", "SVK"})
 COMEXT_REPORTERS = ["EU27_2020", *EU_MEMBER_CODES]
 # Main extra-EU origins of the honey the EU imports (Serbia is XS in Comext) ...
 COMEXT_ORIGINS = ["CN", "UA", "AR", "XS", "BR", "VN", "IN", "MX", "TR", "MD", "UY", "CL", "TH", "CU", "NZ",
@@ -538,7 +516,7 @@ class EurostatComextCollector(Collector):
     schedule = {"trigger": "cron", "hour": 13, "minute": 20}
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _get_state(ctx.session, self.key)
+        state = ctx.load_state()
         t = today()
         by, bm = _shift_month(t.year, t.month, -(COMEXT_BACKFILL_MONTHS - 1))
         # The state is written only after a complete pull, so it (not stored rows, which an
@@ -548,7 +526,7 @@ class EurostatComextCollector(Collector):
         panel = comext_panel()
         backfilled = (bool(state.get("updated")) and bool(backfill_since) and backfill_since <= f"{by:04d}-{bm:02d}"
                       and state.get("panel") == panel)
-        has_rows = _has_rows(ctx, TradeFlowObservation)
+        has_rows = ctx.has_rows(TradeFlowObservation)
         if backfilled and has_rows and not ctx.force:
             probe_updated = self._probe(ctx)
             if isoparse(probe_updated) == isoparse(state["updated"]):
@@ -572,7 +550,7 @@ class EurostatComextCollector(Collector):
         oldest = min(vintages)[1]
         if len({v for v, _ in vintages}) > 1:
             log.info("[%s] Comext published a new vintage during the pull; it will be pulled again", self.key)
-        _set_state(ctx.session, self.key, {
+        ctx.save_state({
             "updated": oldest, "since": since, "pulled_at": utcnow().isoformat(timespec="seconds"),
             "backfill_since": since if months == COMEXT_BACKFILL_MONTHS else backfill_since,
             "panel": panel,
@@ -661,7 +639,7 @@ class EurostatComextCollector(Collector):
         # consignments (re-dispatched honey), so it is not a price "by origin". Intra-EU trade (another
         # member state, the intra-EU total) is excluded for the same reason: it is recorded by member
         # state of consignment, so Chinese or Argentine honey re-dispatched from Belgium is "Belgian".
-        if partner in ("WLD", "INTRA_EU") or partner in EU_MEMBER_ISO3 and reporter in EU_MEMBER_ISO3:
+        if partner in ("WLD", "INTRA_EU") or partner in EU_MEMBERS and reporter in EU_MEMBERS:
             return
         if not rec.value_eur or kg is None or kg < MIN_UNIT_VALUE_WEIGHT_KG:
             return
@@ -692,6 +670,7 @@ TAXUD_SECTORS_URL = f"{TAXUD_BASE}/sectors"
 TAXUD_IMPORT_URL = f"{TAXUD_BASE}/import"
 TAXUD_OPENAPI_URL = "https://api.tech.ec.europa.eu/agrifood/v3/api-docs"
 TAXUD_SECTOR = "Honey"
+TAXUD_TIMEOUT_S = 120                 # the service needs 10-40 seconds an answer, more on bad days
 # Field names third-party clients validate against the live API (research: eu.json).
 TAXUD_REQUIRED_FIELDS = ("marketingYear", "week", "memberStateCode", "partnerCode", "cn8ProductCode", "kg", "euroValue")
 TAXUD_NOTE = ("Sorveglianza doganale TAXUD (dati settimanali provvisori, soggetti a revisione; "
@@ -921,42 +900,38 @@ class TaxudWeeklyCollector(Collector):
     schedule = {"trigger": "cron", "day_of_week": "thu", "hour": 10, "minute": 40}
 
     def collect(self, ctx: CollectContext) -> None:
-        sector = self._probe_sectors(ctx)
-        first_run = not _has_rows(ctx, TradeFlowObservation)
+        first_run = not ctx.has_rows(TradeFlowObservation)
         if first_run or ctx.force:
             self._probe_openapi(ctx)
+        state = ctx.load_state()
         y = today().year
+        answered = False
         for year in range(y - (2 if first_run else 1), y + 1):
-            doc = ctx.fetch(TAXUD_IMPORT_URL, params={"sectors": sector, "marketingYears": str(year)},
-                            headers=JSON_HEADERS, accept_status=(200, 404),
+            doc = ctx.fetch(TAXUD_IMPORT_URL, params={"sectors": TAXUD_SECTOR, "marketingYears": str(year)},
+                            headers=JSON_HEADERS, accept_status=(200, 404), timeout=TAXUD_TIMEOUT_S,
                             title=f"TAXUD weekly honey imports {year}")
             if doc.status_code == 404:          # the API answers 404 "No results found" for empty filters
                 log.info("[%s] no TAXUD honey data for %s", self.key, year)
                 continue
+            answered = True
             if doc.unchanged and not ctx.force:
                 continue
-            parsed = parse_taxud_weekly(doc.content, sector)
-            for p in parsed.problems:
-                ctx.warn(p)
+            parsed = parse_taxud_weekly(doc.content)
+            for p in parsed.problems:           # the same slips stay in the file for the whole year
+                ctx.warn_once(state, f"{year}:{re.sub(r'row [0-9]+', 'row', p)}", p)
             if parsed.unmapped_partners:
                 log.info("[%s] partner codes outside the country reference skipped: %s", self.key,
                          dict(parsed.unmapped_partners))
             if parsed.other_products:
                 log.info("[%s] non-0409 products in the Honey sector ignored: %s", self.key, dict(parsed.other_products))
             for rec in parsed.records:
-                self._store(ctx, doc, sector, rec)
+                self._store(ctx, doc, rec)
+            ctx.save_state(state)
             ctx.checkpoint()
-
-    def _probe_sectors(self, ctx: CollectContext) -> str:
-        doc = ctx.fetch(TAXUD_SECTORS_URL, headers=JSON_HEADERS, store=False)
-        names = parse_taxud_sectors(doc.content)
-        for n in names:
-            if n == TAXUD_SECTOR:
-                return n
-        for n in names:
-            if n.strip().lower() == TAXUD_SECTOR.lower():
-                return n
-        raise CollectorError(f"TAXUD no longer lists a {TAXUD_SECTOR!r} sector (available: {', '.join(names[:40])})")
+        if not answered:                        # not even last year's weeks: the sector may have a new name
+            doc = ctx.fetch(TAXUD_SECTORS_URL, headers=JSON_HEADERS, store=False, timeout=TAXUD_TIMEOUT_S)
+            raise CollectorError(f"TAXUD has no data for the sector {TAXUD_SECTOR!r} (sectors it lists: "
+                                 f"{', '.join(parse_taxud_sectors(doc.content)[:40])})")
 
     def _probe_openapi(self, ctx: CollectContext) -> None:
         """First run: check the published OpenAPI spec still documents our parameters."""
@@ -975,10 +950,10 @@ class TaxudWeeklyCollector(Collector):
         if missing:
             ctx.warn(f"TAXUD OpenAPI spec no longer lists parameter(s) {missing} for weeklyData/import")
 
-    def _store(self, ctx: CollectContext, doc: FetchResult, sector: str, rec: TaxudRecord) -> None:
+    def _store(self, ctx: CollectContext, doc: FetchResult, rec: TaxudRecord) -> None:
         p_start, p_end = rec.period
         extra = {
-            "sector": sector, "marketing_year": rec.marketing_year, "week": rec.week,
+            "sector": TAXUD_SECTOR, "marketing_year": rec.marketing_year, "week": rec.week,
             "week_days": (p_end - p_start).days + 1, "week_rule": TAXUD_WEEK_RULE,
             "member_state_code": rec.member_state, "partner_code": rec.partner,
             "import_categories": {k: {"kg": round(v["kg"], 3), "eur": round(v["eur"], 2)} for k, v in sorted(rec.categories.items())},
@@ -1185,7 +1160,7 @@ def extract_pdf_narrative(content: bytes, max_pages: int = NARRATIVE_PAGES) -> s
 
     parts = []
     with pdfplumber.open(io.BytesIO(content)) as pdf:
-        for page in pdf.pages[:max_pages]:
+        for page in step_by_step(pdf.pages[:max_pages]):
             text = page.extract_text() or ""
             lines = [_clean_text(line) for line in text.splitlines()]
             text = "\n".join(line for line in lines if line)
@@ -1278,7 +1253,7 @@ def extract_price_tables(content: bytes) -> list[PdfPriceRow]:
 
     rows: list[PdfPriceRow] = []
     with pdfplumber.open(io.BytesIO(content)) as pdf:
-        for page_no, page in enumerate(pdf.pages, 1):
+        for page_no, page in enumerate(step_by_step(pdf.pages), 1):
             text = page.extract_text() or ""
             kind = _classify_price_page(text)
             if kind is None or not _PRICE_UNIT_RE.search(text) or _OTHER_UNIT_RE.search(text):
@@ -1620,7 +1595,7 @@ class RasffHoneyCollector(Collector):
     language = "en"
     expected_update = "Giornaliero (notifiche convalidate nei giorni lavorativi); quelle sul miele sono irregolari"
     expected_update_en = "Daily (notifications validated on working days); honey notifications are irregular"
-    expected_max_age_days = 120
+    expected_max_age_days = 270     # the longest silence since 2022: 252 days (June 2022 to February 2023)
     terms_note = ("Source: European Commission, RASFF Window. Public information reusable under Decision "
                   "2011/833/EU. The JSON backend is NOT an officially documented API and may change without "
                   "notice; brands and operators are omitted by design.")
@@ -1629,7 +1604,7 @@ class RasffHoneyCollector(Collector):
     def collect(self, ctx: CollectContext) -> None:
         ctx.MIN_INTERVAL_PER_HOST = max(ctx.MIN_INTERVAL_PER_HOST, RASFF_MIN_INTERVAL)
         known = set(ctx.session.scalars(select(RegulationItem.reference).where(RegulationItem.source_id == ctx.source.id)))
-        state = _get_state(ctx.session, self.key)
+        state = ctx.load_state()
         t = today()
         # Incremental (stop at the first page with nothing new) only after a back-fill was read
         # to the end: stored rows alone may come from an interrupted first back-fill.
@@ -1667,7 +1642,7 @@ class RasffHoneyCollector(Collector):
             return
         # Only a search read to the end moves the window forward.
         state.update(complete_through=t.isoformat(), backfill_complete=True)
-        _set_state(ctx.session, self.key, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     def _search(self, ctx: CollectContext, page_no: int, date_from: date | None) -> tuple[FetchResult, date | None]:

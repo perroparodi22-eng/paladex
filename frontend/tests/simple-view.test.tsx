@@ -7,11 +7,13 @@ import { test } from 'node:test'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Route, Routes } from 'react-router-dom'
+import type { CountryProfile } from '@/components/countries/types'
 import { Shell } from '@/components/layout/Shell'
 import type { OverviewData } from '@/components/overview/types'
 import type { LatestResponse, LatestRow } from '@/components/prices/types'
 import { MAIN_ORIGINS, pickPriceRows } from '@/components/simple/pickPrices'
-import { pickChanges, SimpleOverview, tilesByOrigin } from '@/components/simple/SimpleOverview'
+import { CountryYtdPanel } from '@/components/simple/SimpleCountry'
+import { pickChanges, SimpleOverview, StatusLine, tilesByOrigin } from '@/components/simple/SimpleOverview'
 import { EuropeTable, preferEurostat, SimplePrices } from '@/components/simple/SimplePrices'
 import { SourceChip } from '@/components/simple/SourceChip'
 import { ViewSwitch } from '@/components/simple/ViewSwitch'
@@ -160,9 +162,9 @@ test('simple Panoramica: four cards in plain words, each figure with its source 
   assert.equal((out.match(/Argentina prezzo all'ingrosso/g) ?? []).length, 1)   // three ARG tiles -> one row
   assert.match(out, /Fonte: USDA · set 2026/)
   // old figures are named with their date, never shown as current
-  assert.match(out, /Ultimi prezzi disponibili, ma non recenti Ucraina .* Dato di gen 2025: non recente/)
+  assert.match(out, /Ultimi prezzi disponibili, ma non recenti Ucraina .* gen 2025: dato non recente/)
   // 2. the year so far
-  assert.match(out, /2026 finora/)
+  assert.match(out, /2026 finora Dati doganali mensili del 2026, confrontati con gli stessi mesi del 2025\./)
   assert.match(out, /Chi esporta di più Argentina ?: 93\.811 tonnellate esportate da gennaio a settembre ▲ \+34,2% rispetto agli stessi mesi del 2025/)
   assert.match(out, /Fonte: INDEC \(Argentina\) · gen–set 2026 Provvisorio/)
   assert.match(out, /Chi importa di più Stati Uniti ?: 205\.842 tonnellate importate da gennaio a settembre .*Regno Unito ?: 45\.022 tonnellate importate da gennaio ad agosto/)
@@ -174,16 +176,40 @@ test('simple Panoramica: four cards in plain words, each figure with its source 
   // 4. headlines
   assert.match(out, /Notizie .*Brazil, More Beehives to Mitigate El Niño Effects .*Apimondia · 29 ottobre 2026/)
   // data status: one line, because a source is late
-  assert.match(out, /Attenzione: 1 fonte è in ritardo, 1 controllo di qualità grave da verificare\. .* Vedi Fonti/)
+  assert.match(out, /Attenzione\. In ritardo: ISMEA\. Alcuni numeri potrebbero non essere i più recenti\. Vedi Fonti/)
   assert.doesNotMatch(out, /aggiornate|segnalazioni aperte|Stato dei dati/)
 })
 
+/** The status block with these sources: key, category, result of the last reading, freshness. */
+const statusOf = (...rows: [string, string, string, string][]): OverviewData['status'] => ({
+  ...OV.status, sources: rows.map(([key, category, last_run_status, freshness]) => ({
+    ...OV.status.sources[0], key, category, last_run_status, freshness: { ...OV.status.sources[0].freshness, status: freshness as 'current' },
+  })),
+})
+
 test('simple Panoramica: no status line when every source is fine; English sentences', () => {
-  const ok: OverviewData = { ...OV, status: { ...OV.status, counts: { ...OV.status.counts, stale: 0, aging: 0, failed: 0 } }, quality: { ...OV.quality, by_severity: {} } }
+  const ok: OverviewData = { ...OV, status: statusOf(['ismea_miele', 'prices', 'no_change', 'current']) }
   assert.doesNotMatch(text(show(<SimpleOverview d={ok} />)), /Attenzione|Vedi Fonti/)
   const en = text(show(<SimpleOverview d={OV} />, { lang: 'en' }))
   assert.match(en, /United States, all honey imported in 2024: 254,926 tonnes \(\+27\.9% compared with 2023\)\./)
   assert.match(en, /Who exports most Argentina ?: 93,811 tonnes exported from January to September ▲ \+34\.2% vs the same months of 2025/)
+})
+
+test('the status line names the sources whose figures may be old, never the news sites', () => {
+  // 23 Dec 2026: "4 fonti non hanno risposto, 5 fonti sono in ritardo, 1 controllo grave" on the first page,
+  // for three news sites, a news index and sources that were not late at all
+  assert.equal(text(show(<StatusLine status={statusOf(
+    ['news_gdelt', 'news', 'partial', 'stale'], ['news_tr_dailysabah', 'news', 'failed', 'current'])} />)), '')
+  const one = statusOf(['th_customs_honey', 'trade', 'failed', 'never'], ['news_gdelt', 'news', 'partial', 'stale'])
+  assert.match(text(show(<StatusLine status={one} />)), /^Attenzione\. Non ha risposto: Dogana della Thailandia\. Alcuni numeri potrebbero non essere i più recenti\. Vedi Fonti →$/)
+  // a source that failed and is late is named once; two readings of one publisher are one name
+  const many = statusOf(['un_comtrade', 'trade', 'failed', 'stale'], ['ec_honey_market', 'reports', 'failed', 'current'], ['ec_taxud_weekly', 'trade', 'failed', 'current'],
+    ['ismea_miele', 'prices', 'no_change', 'aging'], ['usda_honey_report', 'prices', 'no_change', 'aging'], ['br_comexstat', 'trade', 'no_change', 'stale'],
+    ['mx_honey_exports', 'trade', 'no_change', 'aging'], ['faostat', 'production', 'no_change', 'aging'])
+  assert.match(text(show(<StatusLine status={many} />)),
+    /^Attenzione\. Non hanno risposto: UN Comtrade, Commissione europea\. In ritardo: ISMEA, USDA, Comex Stat \(Brasile\) e altre 2 fonti\. Alcuni/)
+  assert.match(text(show(<StatusLine status={many} />, { lang: 'en' })),
+    /^Please note\. Did not respond: UN Comtrade, European Commission\. Late: ISMEA, USDA, Comex Stat \(Brazil\) and 2 more sources\. Some/)
 })
 
 test('the three changes mix prices, trade and reports; one series per origin on the price card', () => {
@@ -270,6 +296,21 @@ function countryPage(view: View) {
   qc.setQueryData(['countries', 'ARG'], country)
   return text(show(<Routes><Route path="/paesi/:iso3" element={<CountryDetail />} /></Routes>, { qc, url: '/paesi/ARG', view }))
 }
+
+test('in January the trade figures are still those of the year just ended: no "finora", no "anno in corso"', () => {
+  const exporters = { ...OV.trade.ytd!.exporters!, is_current_year: false }
+  const out = text(show(<SimpleOverview d={{ ...OV, trade: { ...OV.trade, ytd: { exporters } } }} />))
+  assert.match(out, /2026 Dati doganali mensili del 2026, confrontati con gli stessi mesi del 2025\./)
+  assert.match(out, /Chi importa di più Nessun dato mensile per il 2026\./)
+  assert.doesNotMatch(out, /2026 finora|anno in corso|quest’anno/)
+  const arg = country as unknown as CountryProfile
+  const ytd = arg.trade.export.ytd!
+  const p: CountryProfile = { ...arg, today: '2027-01-02', trade: { ...arg.trade,
+    export: { ...arg.trade.export, ytd: { ...ytd, own: { ...ytd.own!, is_current_year: false } } } } }
+  const page = text(show(<CountryYtdPanel p={p} name="Argentina" />))
+  assert.match(page, /Commercio, ultimi dati mensili 2026 Esportazioni 2026 \(gen–set; anno non ancora completo nei dati\)/)
+  assert.doesNotMatch(page, /finora|anno in corso/)
+})
 
 test('simple country page: everything about the country on one page, with an index to jump to a section', () => {
   // owner, 15 Nov 2026: "when I click on Italy or Vietnam I want to see EVERYTHING related to that
@@ -395,4 +436,12 @@ test('Europe, country by country: one yearly producer price per country, Eurosta
   assert.match(out, /Nessun prezzo pubblicato dalle fonti che Paladex legge per: Francia, Italia, Regno Unito, Ucraina\./)
   assert.equal((html.match(/data-simple-price=/g) ?? []).length, 2)
   assert.match(text(show(<EuropeTable ccy="EUR" />, { qc, lang: 'en' })), /^Europe, country by country .* No price published by the sources Paladex reads for: France, Italy, Ukraine, United Kingdom\./)
+  // on 1 January 2027 the 2024 figures, the last ones Eurostat will ever publish, turn two years old: they
+  // keep their line and say so (until 23 Dec 2026 the whole table would have become a list of names)
+  assert.doesNotMatch(out, /2024: dato non recente/)
+  qc.setQueryData(['prices', 'simple-europe', 'EUR', 7], { price_type: 'producer', currency: 'EUR', freq: 'A', today: '2027-01-01', rows })
+  const later = text(show(<EuropeTable ccy="EUR" />, { qc }))
+  assert.match(later, /Germania tutto il miele Ultimo prezzo: 15,13 €\/kg .*2024: dato non recente/)
+  assert.match(later, /Spagna tutto il miele Ultimo prezzo: 4,40 €\/kg .*2024: dato non recente/)
+  assert.match(later, /Ultimo dato non recente per: Ungheria \(2008\)\./)
 })

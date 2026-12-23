@@ -14,6 +14,7 @@ real date: the assistant's clock is fixed at TODAY / NOW and every fixture date 
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, timedelta
 
 import httpx
@@ -244,6 +245,8 @@ def facts_of(ans: dict, kind: str) -> list[dict]:
     ("honey in India and Mexico in the last 3 months", {"countries": ["IND", "MEX"], "days": 90}),
     ("Quali paesi hanno ridotto le importazioni nel 2025?", {"flow": "import", "direction": "decrease", "year": 2025}),
     ("Quanto costa il miele millefiori bio?", {"varieties": ["organic_polyflora"], "mode": "prices"}),
+    ("How much is Argentine honey?", {"countries": ["ARG"], "topic": "prices"}),
+    ("How much honey does Turkey produce?", {"countries": ["TUR"], "topics": {"production"}}),    # not a price
 ])
 def test_parse_question(text, expect):
     q = A.parse_question(text, "it")
@@ -254,6 +257,8 @@ def test_parse_question(text, expect):
             assert getattr(q, key) == expect[key], (key, getattr(q, key))
     if "topic" in expect:
         assert expect["topic"] in q.topics
+    if "topics" in expect:
+        assert q.topics == expect["topics"]
     if "year" in expect:
         assert q.period is not None and q.period.kind == "year" and q.period.year == expect["year"]
     if "days" in expect:
@@ -331,6 +336,114 @@ def test_trade_ranking_by_change_in_tonnes(db):
     assert any("2 origini su 3 (oltre 500 t)" in n for n in ans["notes"])
     down = ask(db, f"Quali paesi hanno ridotto le esportazioni nel {y}?")
     assert [t["country"] for t in facts_of(down, "trade")] == ["UKR"]
+
+
+@pytest.fixture()
+def exporters(db):
+    """Three exporters as they stand on 4 Nov 2026: Argentina publishes every month, China and Vietnam once a year."""
+    for year, kg in ((2025, 7_000_000), (2026, 9_000_000)):
+        add_monthly_trade(db, "ARG", "WLD", year, 12 if year == 2025 else 9, kg, flow="export", key="ar_official_exports")
+    for iso3, year, kg in (("CHN", 2024, 169_600_000), ("CHN", 2025, 175_500_000), ("VNM", 2023, 18_500_000),
+                           ("VNM", 2024, 45_400_000)):
+        add_annual_trade(db, iso3, "WLD", year, kg)
+    db.commit()
+    return db
+
+
+@pytest.mark.parametrize("text,countries", [
+    # 23 Dec 2026: the adjectives of 84 countries out of 105 were not understood, nor a name after an apostrophe
+    ("Prezzo del miele turco", ["TUR"]), ("miele bulgaro e moldavo", ["BGR", "MDA"]), ("Dutch honey imports", ["NLD"]),
+    ("Quanto miele importa l'Olanda?", ["NLD"]), ("Esportazioni dell’Egitto", ["EGY"]), ("Costa d'Avorio", ["CIV"]),
+    ("Repubblica Democratica del Congo", ["COD"]), ("miele della Georgia", ["GEO"]), ("honey from turkey", ["TUR"]),
+    ("Riassumi il report USDA in italiano", []), ("Summarise in English the USDA report", []),      # the answer's language
+    ("Prices of Italian honey", ["ITA"]), ("Trend in Italian honey prices", ["ITA"]),
+    ("dazi usa sul miele", ["USA"]), ("Quale paese usa più miele?", []), ("Chi usa miele?", []),
+    ("miele del Mali", ["MLI"]), ("i mali del mercato", []), ("South American honey", []), ("miele di tiglio", []),
+])
+def test_countries_are_understood_by_name_and_adjective(text, countries):
+    assert A.parse_countries(text)[0] == countries
+
+
+def test_who_exports_the_most_is_about_volumes_and_the_newest_figures(exporters):
+    """23 Dec 2026: "Chi esporta piu' miele nel 2026?" was answered with who had grown the most, and with 2024."""
+    ans = ask(exporters, "Chi esporta più miele nel 2026?")
+    texts = [t["text"] for t in facts_of(ans, "trade")]
+    assert [x.split(" di miele ")[0] + " " + re.search(r"di miele (.+?) t\b", x)[1] for x in texts] == [
+        "Argentina — esportazioni totali gen–set 2026: 81.000",
+        "Cina — esportazioni totali 2025: 175.500",
+        "Argentina — esportazioni totali 2025: 84.000",
+        "Vietnam — esportazioni totali 2024: 45.400"]                   # has not declared 2025 yet: not left out
+    assert "gen–set 2025: 63.000 t (+28,6%)" in texts[0]
+    assert ans["notes"] == ["Per il 2026 ogni riga riporta i mesi già pubblicati da quel paese (nel database non ci sono "
+                            "dati mensili di: Cina, Vietnam). Seguono gli ultimi anni completi dichiarati."]
+
+
+def test_the_year_asked_about_is_the_one_answered(exporters):
+    ans = ask(exporters, "Which countries increased exports in 2025?", "en")
+    assert [t["text"].split(" (")[0] for t in facts_of(ans, "trade")] == ["China — total honey exports 2025: 175,500 t"]
+    assert ans["notes"] == ["Countries that have declared their 2025 total: 2; still missing among the largest: Vietnam."]
+    up = ask(exporters, "Quali paesi hanno aumentato le esportazioni quest'anno?")
+    assert [(t["country"], t["period_label"]) for t in facts_of(up, "trade")] == [
+        ("ARG", "gen–set 2026"), ("VNM", "2024"), ("CHN", "2025")]            # by tonnes gained
+    past = ask(exporters, "Quanto miele ha esportato la Cina nel 2024?")
+    assert [(t["country"], t["period_label"]) for t in facts_of(past, "trade")] == [("CHN", "2024")]
+
+
+def test_importing_from_a_country_is_about_its_exports(db):
+    for flow, kg in (("export", 50_000_000), ("import", 100_000)):
+        add_annual_trade(db, "UKR", "WLD", 2025, kg, flow=flow)
+    add_annual_trade(db, "ITA", "WLD", 2025, 22_400_000, flow="import")
+    db.commit()
+
+    def sides(question: str, lang: str = "it") -> list[str]:
+        return [t["title"].rsplit(" · ", 1)[0] for t in facts_of(ask(db, question, lang), "trade")]
+
+    assert sides("Quanto costa importare miele dall'Ucraina?") == ["Ucraina · esportazioni totali di miele"]
+    assert sides("honey imports from Ukraine", "en") == ["Ukraine · total honey exports"]
+    assert sides("Quanto miele importa l'Ucraina?") == ["Ucraina · importazioni totali di miele"]
+    assert sides("Quanto miele importa l'Italia dall'Ucraina?") == [
+        "Italia · importazioni totali di miele", "Ucraina · esportazioni totali di miele"]
+
+
+def test_a_total_published_without_weight_is_told_by_its_value(db):
+    for year, months in ((2025, 12), (2026, 9)):
+        for m in range(1, months + 1):
+            start, end = month_bounds(year, m)
+            ingest.record(db, TradeFlowObservation, source_id=src(db, "uy_honey_exports").id, series_key=f"URY|{year}-{m}",
+                          hs_code="0409", reporter_iso3="URY", partner_iso3="WLD", flow="export", net_weight_kg=None,
+                          value=2_000_000.0, usd_value=2_000_000.0, currency="USD", period_start=start, period_end=end,
+                          period_label=f"{year}-{m:02d}", frequency="M", source_url="https://example.org/uy",
+                          data_status="published", reliability="official")
+    db.commit()
+    texts = [t["text"] for t in facts_of(ask(db, "Quanto miele esporta l'Uruguay?"), "trade")]
+    assert texts[0] == ("Uruguay — esportazioni totali di miele gen–set 2026: 18,0 mln USD (peso non pubblicato); "
+                        "gen–set 2025: 18,0 mln USD (0,0%).")
+    assert texts[1].startswith("Uruguay — esportazioni totali di miele 2025: 24,0 mln USD (peso non pubblicato).")
+
+
+def test_a_question_about_food_alerts_is_answered_with_them(db):
+    """23 Dec 2026: "Ci sono allerte alimentari sul miele?" listed the newest documents of any kind, not one of them an
+    alert: those come a few times a year, and only the last four months were looked at."""
+    def document(n: int, kind: str, title: str, days: int, countries: list[str], where: str = "EU") -> None:
+        db.add(RegulationItem(source_id=src(db, "rasff_honey").id, jurisdiction=where, doc_type=kind, reference=f"DOC-{n}",
+                              title=title, published_at=TODAY - timedelta(days=days), url=f"https://example.org/{n}",
+                              countries=countries))
+
+    document(1, "regulation", "Lists of third countries", 20, ["BRA"])
+    document(2, "food_safety_notification", "Sildenafil in honey from Malaysia", 150, ["MYS"])
+    document(3, "residue_alert", "Lista EAR 09-2026", 27, ["ARG"], "AR")
+    document(4, "food_safety_notification", "Chloramphenicol in honey", 700, ["IND"])
+    db.commit()
+
+    def answer(question: str, lang: str = "it") -> tuple[list[str], list[str]]:
+        ans = ask(db, question, lang)
+        return [t["title"] for t in facts_of(ans, "regulation")], ans["notes"]
+
+    assert answer("Ci sono allerte alimentari sul miele?") == (["Lista EAR 09-2026", "Sildenafil in honey from Malaysia"], [])
+    assert answer("Any food alerts on Malaysian honey?", "en")[0] == ["Sildenafil in honey from Malaysia"]
+    assert answer("Allerte sul miele indiano?") == ([], ["Nessuna allerta alimentare su India negli ultimi 365 giorni nel database."])
+    assert answer("Quali sono le normative recenti?")[0] == ["Lists of third countries", "Lista EAR 09-2026"]
+    assert len(answer("Normative e allerte recenti")[0]) == 3                   # both, each document once
 
 
 def test_news_of_a_country_and_honest_empty_result(market):

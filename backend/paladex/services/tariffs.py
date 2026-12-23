@@ -109,6 +109,9 @@ def record_measure(session: Session, *, source_id: int, series_key: str, as_of: 
         for k in _FILL_FIELDS:
             if getattr(current, k) is None and fields.get(k) is not None:
                 setattr(current, k, fields[k])
+        quota = (fields.get("extra") or {}).get("quota")        # its dates, last allocation, next period
+        if quota and quota != (current.extra or {}).get("quota"):
+            current.extra = {**(current.extra or {}), "quota": quota}
         return "unchanged", current
 
     row = TariffMeasure(source_id=source_id, series_key=series_key, value_hash=vh, is_demo=is_demo, as_of=as_of,

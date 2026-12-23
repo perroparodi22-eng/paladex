@@ -26,7 +26,7 @@ BACKFILL_SINCE = TODAY - timedelta(days=reg.FR_BACKFILL_DAYS)
 FR_DOCS = r"^https://www\.federalregister\.gov/api/v1/documents\.json\?"
 CELLAR = r"^https://publications\.europa\.eu/webapi/rdf/sparql\?"
 CELLAR_RELATED = CELLAR + r".*resource_legal_amends"
-CELLAR_TITLE = CELLAR + r".*CONTAINS"
+CELLAR_TITLE = CELLAR + r".*bif%3Acontains"
 
 
 def fx(name: str) -> bytes:
@@ -117,7 +117,7 @@ def test_collectors_registered_with_event_driven_metadata():
     assert fr is not None and eu is not None
     assert fr.category == eu.category == "regulation"
     assert fr.requires_key is None and eu.requires_key is None           # both keyless
-    assert fr.expected_max_age_days == 60 and eu.expected_max_age_days == 180
+    assert fr.expected_max_age_days == 160 and eu.expected_max_age_days == 365     # their longest real silences
     for c in (fr, eu):
         assert len(c.expected_update) <= 120 and "normal" in c.expected_update
     assert fr.schedule == {"trigger": "cron", "day_of_week": "mon-fri", "hour": 6, "minute": 40}
@@ -542,7 +542,7 @@ def test_fr_foreign_next_page_url_stops_paging(run_with_routes, session_factory,
 
 def test_build_sparql_queries():
     q = reg.build_title_query(date(2021, 11, 3))
-    assert '"2021-11-03"^^xsd:date' in q and 'CONTAINS(LCASE(STR(?title)), "honey")' in q
+    assert '"2021-11-03"^^xsd:date' in q and """?title bif:contains "'honey*'" .""" in q and "LCASE" not in q
     assert reg.LANG_ENG in q and "LIMIT 1000" in q and "^(2|3|5[0-9]{4}PC)" in q
     r = reg.build_related_query(reg.WATCHED_ACTS)
     for celex in ("32001L0110", "32024L1438", "32021R0405"):
@@ -551,6 +551,23 @@ def test_build_sparql_queries():
         assert f"cdm:{rel}" in r
     for query in (q, r):
         assert query.count("{") == query.count("}") and query.startswith("PREFIX cdm:")
+
+
+def test_real_answers_of_december_2026(run_with_routes, session_factory, monkeypatch):
+    """23 Dec 2026: reading every title took 40-76 seconds and the source failed at every run; the
+    full-text index answers in one. The acts found, as stored; two corrigenda that concern other
+    languages only are left out without marking the run as incomplete."""
+    monkeypatch.setattr(reg, "today", lambda: date(2026, 12, 23))
+    res = run_with_routes("eurlex_honey", {CELLAR_RELATED: fx("real_cellar_related_2026-12-23.json"),
+                                           CELLAR_TITLE: fx("real_cellar_title_2026-12-23.json")})
+    assert res["status"] == "success" and not res["warnings"], res
+    with session_factory() as s:
+        acts = {r.reference: r for r in s.scalars(select(RegulationItem))}
+    assert acts["32026R2228"].effective_date == date(2026, 11, 4) and acts["32026R2228"].status == "in_force"
+    assert acts["32026D2543"].published_at == date(2026, 11, 9)
+    assert acts["52026PC0537"].status == "proposed"
+    assert "32026R2027" not in acts                                       # an additive for honeybees, not honey
+    assert not {"32021R0405R(01)", "32001L0110R(02)"} & acts.keys()
 
 
 def test_eu_title_since():

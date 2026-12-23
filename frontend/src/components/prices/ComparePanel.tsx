@@ -130,7 +130,7 @@ function BarList({ d, by, name, unit, open, setOpen }: {
                     {b.components.map((c) => (
                       <tr key={c.series_id} className="border-t border-line-soft first:border-t-0">
                         <td className="py-1.5 pr-3 text-charcoal-soft">
-                          {by === 'origin' ? variety(c.variety) : (c.origin_iso3 ? country(c.origin_iso3) : t('prices.originUnknown'))}
+                          {by === 'origin' ? variety(c.variety, c.variety_raw) : (c.origin_iso3 ? country(c.origin_iso3) : t('prices.originUnknown'))}
                           {c.color_grade && <span className="text-muted"> · {colorLabel(c.color_grade, t)}</span>}
                           {c.organic && <span className="text-muted"> · {t('prices.organic')}</span>}
                         </td>

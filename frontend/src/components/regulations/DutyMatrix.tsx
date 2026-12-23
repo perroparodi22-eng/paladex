@@ -144,7 +144,7 @@ function HistoryPanel({ iso3, name }: { iso3: string; name: string }) {
               <div key={s.series_key} className="rounded-sm border border-line-soft bg-white px-3 py-2">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-[0.88rem] font-medium text-charcoal-soft">
-                    <Badge tone="outline" className="mr-1.5">{t(`regulations.j.${s.jurisdiction}`)}</Badge>
+                    <Badge tone="outline" className="mr-1.5">{t(`issuer.${s.jurisdiction}`)}</Badge>
                     {label(latest)}
                     {s.scope === 'general' && <span className="font-normal text-muted"> · {t('regulations.history.general')}</span>}
                   </span>
@@ -213,7 +213,7 @@ function GeneralReview({ d }: { d: DutiesResponse }) {
           return (
             <li key={r.id} className="grid gap-x-4 gap-y-1 py-2 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto]">
               <div className="text-[0.88rem] text-charcoal-soft">
-                <Badge tone="outline" className="mr-1.5">{t(`regulations.j.${r.jurisdiction}`)}</Badge>{label(r)}
+                <Badge tone="outline" className="mr-1.5">{t(`issuer.${r.jurisdiction}`)}</Badge>{label(r)}
               </div>
               <div className="text-[0.84rem] text-muted">
                 <div className="line-clamp-2" title={r.description ?? undefined}>{r.description}</div>

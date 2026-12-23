@@ -1,5 +1,6 @@
 // Pure helpers of the archive views (kept apart so tests can call them directly).
 import { KG_PER_LB } from '@/components/prices/utils'
+import { ownHoneyName } from '@/lib/meta'
 import type { Lang } from '@/lib/types'
 import type { Overlay, OverlayPoint, SeriesMeta } from './types'
 
@@ -39,6 +40,8 @@ export function seriesLabels(series: SeriesMeta[], fns: { country: (c: string | 
   t: (k: string) => string }): Record<string, string> {
   const base = (s: SeriesMeta) => {
     const parts = [s.source?.publisher || s.source?.name || '—']
+    const honey = ownHoneyName(s.variety, s.variety_raw)
+    if (honey) parts.push(honey)
     if (s.market_iso3) parts.push(fns.country(s.market_iso3))
     if (s.market_location && s.market_location !== s.market_iso3) parts.push(s.market_location)
     if (s.color_grade) parts.push(fns.color(s.color_grade))
@@ -53,9 +56,4 @@ export function seriesLabels(series: SeriesMeta[], fns: { country: (c: string | 
     out[s.id] = (counts.get(b) ?? 0) > 1 && (s.terms || s.variety_raw.length) ? `${b} · ${s.terms || s.variety_raw.join(', ')}` : b
   }
   return out
-}
-
-export function yearRange(first: string | null | undefined, last: string | null | undefined): string {
-  if (!first || !last) return '—'
-  return first.slice(0, 4) === last.slice(0, 4) ? first.slice(0, 4) : `${first.slice(0, 4)}–${last.slice(0, 4)}`
 }

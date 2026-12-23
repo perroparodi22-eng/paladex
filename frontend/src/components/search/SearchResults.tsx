@@ -206,13 +206,15 @@ function ReportRow({ r }: { r: ReportHit }) {
 
 function RegulationRow({ r }: { r: RegulationHit }) {
   const { t, lang } = useI18n()
+  const { docType, issuer } = useLabels()
   const summary = pickLang(r as unknown as Record<string, unknown>, 'summary', lang)
   return (
     <li className="px-5 py-4">
       <div className="flex flex-wrap items-center gap-2 text-[0.85rem] text-muted">
         {r.is_demo && <DemoBadge />}
-        <Badge tone="forest">{r.jurisdiction}</Badge>
-        <span className="num text-charcoal-soft">{r.reference}</span>
+        <Badge tone="forest">{issuer(r.jurisdiction)}</Badge>
+        <span>{docType(r.doc_type)}</span>
+        <span className="num text-charcoal-soft">· {r.reference}</span>
         {r.published_at && <span>· {fmtDate(r.published_at, lang)}</span>}
         {r.effective_date && <span>· {t('search.reg.effective')} {fmtDate(r.effective_date, lang)}</span>}
       </div>

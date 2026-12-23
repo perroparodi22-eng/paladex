@@ -799,11 +799,16 @@ class _ComtradeRun:
         return [s for s in segs if s.reporters and s.periods]
 
     def held(self) -> dict[tuple[str, str, str, str], datetime]:
-        """(reporter, flow, freq, period_label) -> when we last saw that data (max last_seen_at)."""
+        """(reporter, flow, freq, period_label) -> when we last saw all of that data.
+
+        The oldest row counts: the starter data adds to a computer only the series it lacks, so next to
+        partners seen today there can be others still at an earlier release. (A person's correction keeps
+        its own dates and does not count.)"""
         t = TradeFlowObservation
         rows = self.ctx.session.execute(
-            select(t.reporter_iso3, t.flow, t.frequency, t.period_label, func.max(t.last_seen_at))
-            .where(t.source_id == self.ctx.source.id, t.is_current.is_(True), t.is_demo.is_(False))
+            select(t.reporter_iso3, t.flow, t.frequency, t.period_label, func.min(t.last_seen_at))
+            .where(t.source_id == self.ctx.source.id, t.is_current.is_(True), t.is_demo.is_(False),
+                   t.reliability != Reliability.USER.value)
             .group_by(t.reporter_iso3, t.flow, t.frequency, t.period_label)
         ).all()
         return {(r, f, fr, pl): ts for r, f, fr, pl, ts in rows}
@@ -1113,7 +1118,7 @@ class _ComtradeRun:
                      for key, rec in no_uv.items() if key in held and ctx.retire(po, key)]
         if withdrawn:
             more = f" and {len(withdrawn) - 8} more" if len(withdrawn) > 8 else ""
-            ctx.warn(f"UN Comtrade {label}: earlier unit value withdrawn for {len(withdrawn)} partner(s) whose "
+            ctx.note(f"UN Comtrade {label}: earlier unit value withdrawn for {len(withdrawn)} partner(s) whose "
                      f"re-released figures no longer support one: {', '.join(withdrawn[:8])}{more}")
 
     def retire_withdrawn(self, result: ParseResult, label: str, *, complete: bool) -> None:
@@ -1166,12 +1171,12 @@ class _ComtradeRun:
                        stored_unit_value_key(flow_code, freq, row.reporter_iso3, row.partner_iso3, period_code))
         if remapped:
             more = f" and {len(remapped) - 6} more" if len(remapped) > 6 else ""
-            ctx.warn(f"UN Comtrade {label}: {len(remapped)} series withdrawn because their Comtrade partner code now "
+            ctx.note(f"UN Comtrade {label}: {len(remapped)} series withdrawn because their Comtrade partner code now "
                      f"maps differently (left current, they would count the partner twice): "
                      f"{', '.join(remapped[:6])}{more}")
         if dropped:
             more = f" and {len(dropped) - 8} more" if len(dropped) > 8 else ""
-            ctx.warn(f"UN Comtrade {label}: {len(dropped)} partner series no longer in the source's answer were "
+            ctx.note(f"UN Comtrade {label}: {len(dropped)} partner series no longer in the source's answer were "
                      f"withdrawn with their unit values (earlier values stay in the history): "
                      f"{', '.join(dropped[:8])}{more}")
 
@@ -1186,7 +1191,7 @@ def retire_estimated_unit_values(ctx: CollectContext) -> int:
         po.data_status == DataStatus.ESTIMATE.value)).all()
     n = sum(1 for key in keys if ctx.retire(po, key))
     if n:
-        ctx.warn(f"UN Comtrade: {n} earlier unit value(s) derived from net weights that UN Comtrade estimated were "
+        ctx.note(f"UN Comtrade: {n} earlier unit value(s) derived from net weights that UN Comtrade estimated were "
                  "withdrawn (kept in the history): an estimated weight gives back Comtrade's estimation factor, "
                  "not a price")
         ctx.checkpoint()

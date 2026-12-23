@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..enums import Variety
 from ..models import NewsArticle, PriceObservation, RegulationItem, Report, Source
-from ..reference.countries import COUNTRY_KEYWORDS, countries, lookup_iso3
+from ..reference.countries import COUNTRY_KEYWORDS, countries, countries_by_form, lookup_iso3
 from ..reference.varieties import CORE_VARIETIES, LABELS, normalize_variety
 from .common import demo_clause, freshness, iso, source_brief, sources_by_id
 
@@ -106,6 +106,7 @@ def match_countries(q: str, tokens: list[str]) -> list[str]:
         iso3 = lookup_iso3(cand)
         if iso3 in _COUNTRY_BY_ISO3 and iso3 not in exact:
             exact.append(iso3)
+    exact += [iso3 for iso3 in countries_by_form(" ".join(words)) if iso3 not in exact]
     prefix: list[str] = []
     needles = {n for n in [_fold(qs)] + words if len(n) >= 3 and not n.isdigit()}
     for c in _COUNTRIES:
@@ -156,6 +157,7 @@ def _term_alternatives(token: str) -> tuple[list[str], str | None]:
         alts.add(folded)
     alts |= _SYNONYMS.get(token, set()) | _SYNONYMS.get(folded, set())
     iso3 = lookup_iso3(folded) if len(folded) >= 4 and not folded.isdigit() else None
+    iso3 = iso3 or next(iter(countries_by_form(folded)), None)
     if iso3 not in _COUNTRY_BY_ISO3:
         iso3 = None
     if iso3:

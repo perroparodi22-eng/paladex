@@ -11,6 +11,8 @@ Downloaded from the UK Online Trade Tariff XI API on 2026-11-04:
 | `real_xi_quota_search_0409000000.json` | `quotas/search?goods_nomenclature_item_id=0409000000` | unmodified: 5 quota definitions (090881 Mercosur, 091002 Algeria, 091218 Tunisia, 091833 Mexico, 096701 Ukraine), pagination `per_page` 5 (the `page` parameter pages). |
 | `real_xi_quota_search_091833.json` | `quotas/search?order_number=091833` | unmodified (search by order number, the fallback path). |
 | `real_xi_measure_4209614.json`, `real_xi_measure_4254929.json`, `real_xi_measure_4244733.json` | `measures/{sid}` | unmodified: the quota measures of Ukraine, Mexico and Mercosur (in-quota duty, legal act, area with its members, current definition). |
+| `real_xi_quota_search_0409000000_2026-12-23.json` | `quotas/search?goods_nomenclature_item_id=0409000000`, 23 Dec 2026 | unmodified: the same five quotas, now listing also the measures of 1 January 2027. |
+| `real_xi_measure_4311223_2027.json`, `real_xi_measure_4318489_2027.json` | `measures/{sid}?as_of=2027-01-01`, 23 Dec 2026 | unmodified: the Mercosur and Ukraine quota measures of 2027 (404 when asked for as of 23 Dec 2026). |
 
 What the real tariff shows (all values read from these files, nothing assumed): third-country duty
 (type 103, ERGA OMNES) 17.30 % since 2005-01-01 (R2204/99, R2658/87) on both lines; tariff

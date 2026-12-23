@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from paladex.collectors import eu
 from paladex.enums import PriceType
 from paladex.models import PriceObservation, RawDocument, RegulationItem, Report, Source, TradeFlowObservation
+from paladex.reference.countries import EU_MEMBERS
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -295,7 +296,7 @@ def test_comext_panel_covers_every_member_state_with_its_main_partners():
     state now reports; a member state also gets the other member states and the intra-EU total (most of
     its honey trade), the EU27 aggregate only extra-EU partners (its total is the extra-EU row)."""
     assert len(eu.EU_MEMBER_CODES) == 27 and eu.COMEXT_REPORTERS == ["EU27_2020", *eu.EU_MEMBER_CODES]
-    assert {eu.map_geo(c) for c in eu.EU_MEMBER_CODES} == set(eu.EU_MEMBER_ISO3)
+    assert {eu.map_geo(c) for c in eu.EU_MEMBER_CODES} == EU_MEMBERS
     assert eu.map_geo("INT_EU27_2020") == "INTRA_EU"
     # a member state: every partner (Italy's main buyers are Germany and France, not honey origins)
     assert all(eu.comext_partners(rep) is None for rep in eu.EU_MEMBER_CODES)
@@ -339,13 +340,14 @@ def test_comext_pulls_each_member_state_with_intra_eu_partners(run_with_routes, 
         trades = _rows(s, TradeFlowObservation, "eurostat_comext", reporter_iso3="AUT")
         assert {(t.partner_iso3, t.flow) for t in trades} == {
             ("DEU", "import"), ("UKR", "import"), ("INTRA_EU", "import"), ("EXTRA_EU", "import"), ("WLD", "import"),
-            ("CHE", "export"), ("ITA", "export")}
+            ("CHE", "export"), ("ITA", "export"), ("XKX", "export")}
         de = next(t for t in trades if t.partner_iso3 == "DEU")
         assert de.net_weight_kg == 150_000 and de.value == 900_000 and de.value_basis == "CIF"
         prices = _rows(s, PriceObservation, "eurostat_comext")
         assert {(p.origin_iso3, p.market_iso3, p.price_type) for p in prices} == {
             ("UKR", "AUT", "import_unit_value"), ("EXTRA_EU", "AUT", "import_unit_value"),
-            ("AUT", "CHE", "export_unit_value")}            # not from DEU, INTRA_EU, WLD or the export to ITA
+            ("AUT", "CHE", "export_unit_value"),            # not from DEU, INTRA_EU, WLD or the export to ITA
+            ("AUT", "XKX", "export_unit_value")}            # Kosovo: 1,000 kg, the smallest quantity taken
         state = s.get(AppSetting, "collector_state:eurostat_comext").value
         assert state["panel"] == eu.comext_panel() and state["backfill_since"] == "2021-12"
     # one request per reporter, each naming exactly that reporter; the member states also ask for the
@@ -470,6 +472,9 @@ def test_taxud_end_to_end_real_captures(run_with_routes, session_factory, pin_to
     }
     res = run_with_routes("ec_taxud_weekly", routes)
     assert res["status"] == "partial" and len(res["warnings"]) == 1 and "PL/UA 2026-W01" in res["warnings"][0], res
+    # The Commission's file keeps that slip all year: said once, not at every run.
+    again = run_with_routes("ec_taxud_weekly", routes, force=True)
+    assert again["status"] == "no_change" and not again["warnings"], again
     with session_factory() as s:
         trades = _rows(s, TradeFlowObservation, "ec_taxud_weekly")
         assert len(trades) == 6 + 29 + 25                                # every cell but the conflicting one
@@ -510,9 +515,11 @@ def test_taxud_end_to_end(run_with_routes, session_factory, pin_today):
 
 
 def test_taxud_probe_failures(run_with_routes, session_factory, pin_today):
-    res = run_with_routes("ec_taxud_weekly", _taxud_routes(sectors=b'["Beef", "Garlic", "Sugar"]'))
-    assert res["status"] == "failed" and "Honey" in res["error"], res
-    res = run_with_routes("ec_taxud_weekly", _taxud_routes(sectors=b'{"error": "maintenance"}'))
+    # The slow list of sectors is asked for only when no year has data: has the sector been renamed?
+    nothing = {TAXUD_IMPORT_2026: (404, b'{"message":"No results found"}', "application/json")}
+    res = run_with_routes("ec_taxud_weekly", _taxud_routes(sectors=b'["Beef", "Garlic", "Sugar"]') | nothing)
+    assert res["status"] == "failed" and "'Honey'" in res["error"] and "Garlic" in res["error"], res
+    res = run_with_routes("ec_taxud_weekly", _taxud_routes(sectors=b'{"error": "maintenance"}') | nothing)
     assert res["status"] == "failed" and "sectors" in res["error"], res
     # a required field renamed in every row -> schema drift, nothing stored
     rows = json.loads(fixture_bytes("eu/taxud_import_honey_2026.json"))

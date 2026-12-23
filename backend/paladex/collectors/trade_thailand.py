@@ -23,13 +23,11 @@ from dataclasses import dataclass
 from html import unescape
 from urllib.parse import urlencode
 
-from sqlalchemy import select
-
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, TradeFlow, Variety
 from ..models import TradeFlowObservation
 from ..reference.countries import country_name
 from .base import CollectContext, Collector, CollectorError, month_bounds
-from .eu import _get_state, _set_state, map_geo
+from .eu import map_geo
 
 log = logging.getLogger(__name__)
 
@@ -167,10 +165,8 @@ class ThCustomsHoneyCollector(Collector):
         latest = parse_latest_released(probe.text)
         if latest is None:
             raise CollectorError("Thai Customs: the page does not state the latest month released; nothing read")
-        state = _get_state(ctx.session, self.key)
-        has_rows = ctx.session.scalar(select(TradeFlowObservation.id).where(
-            TradeFlowObservation.source_id == ctx.source.id).limit(1)) is not None
-        if state.get("backfilled") and has_rows and not ctx.force:
+        state = ctx.load_state()
+        if state.get("backfilled") and ctx.has_rows(TradeFlowObservation) and not ctx.force:
             start = _shift(latest, -(TH_REPULL_MONTHS - 1))
         else:
             start = (latest[0] - TH_BACKFILL_YEARS, 1)
@@ -180,7 +176,7 @@ class ThCustomsHoneyCollector(Collector):
                                 title=f"Thai Customs, honey {flow}s by country, {year}-{month:02d}")
                 self._store(ctx, parse_th_customs(doc.content, flow, year, month), doc.raw_document_id)
             ctx.checkpoint()
-        _set_state(ctx.session, self.key, {"backfilled": True, "latest_released": f"{latest[0]:04d}-{latest[1]:02d}"})
+        ctx.save_state({"backfilled": True, "latest_released": f"{latest[0]:04d}-{latest[1]:02d}"})
 
     def _store(self, ctx: CollectContext, page: ThPage, raw_id: int | None) -> None:
         ps, pe = month_bounds(page.year, page.month)

@@ -27,10 +27,11 @@ Rules
 * With an AI provider configured this module does nothing: the AI translates (and later replaces
   a machine translation when it enriches the article).
 
-Order: languages the owner does not read first (anything but Italian, English, Spanish,
-Portuguese, German, French), then those, then English; inside each group the relevant articles
-(score >= 35) before the others, newest first. So the daily allowance goes to the headlines that
-are both unreadable and important.
+Order: first the relevant headlines (score >= 35) of the last month, the ones the first page and the
+top of the news page show, whatever their language. Then the rest: languages the owner does not read
+(anything but Italian, English, Spanish, Portuguese, German, French), then those, then English;
+relevant ones before the others, newest first. The daily allowance is about 55 headlines: when a new
+search brings hundreds at once, the ones people see must not wait behind the old ones for weeks.
 """
 from __future__ import annotations
 
@@ -40,15 +41,15 @@ import re
 import threading
 import time
 import unicodedata
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 import httpx
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import AppSetting, NewsArticle
+from ..models import AppSetting, NewsArticle, utcnow
 from .ai_enrich import MIN_RELEVANCE, READABLE_LANGUAGES, _numbers_ok
 
 log = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ DAILY_CHARS_WITH_EMAIL = 45000           # ... and 50,000 with a contact e-mail
 MAX_REQUESTS_PER_RUN = 60
 SECONDS_BETWEEN_REQUESTS = 1.2
 MAX_TITLE_CHARS = 400                    # the service accepts 500 bytes per request
+FIRST_DAYS = 30                          # relevant headlines this recent are translated before all others
 STATE_KEY = "title_translation:state"
 FAILED_KEEP = 800                        # ids not asked again (rejected answers), newest kept
 # Changed whenever the checks in `acceptable` change: the headlines rejected under the old checks
@@ -198,11 +200,13 @@ def candidates(session: Session, limit: int, skip: set[int]) -> list[NewsArticle
     """Articles that need an Italian headline, most useful first (see the module docstring)."""
     N = NewsArticle
     when = func.coalesce(N.published_at, N.collected_at)
+    relevant = N.relevance_score >= MIN_RELEVANCE
+    seen_first = and_(relevant, when >= utcnow() - timedelta(days=FIRST_DAYS))
     group = case((N.language.not_in(READABLE_LANGUAGES), 0), (N.language != "en", 1), else_=2)
     q = (select(N)
          .where(N.title_it.is_(None), N.duplicate_of_id.is_(None), N.is_demo.is_(False),
                 N.language.is_not(None), N.language != TARGET)
-         .order_by(group, case((N.relevance_score >= MIN_RELEVANCE, 0), else_=1), when.desc(), N.id.desc())
+         .order_by(case((seen_first, 0), else_=1), group, case((relevant, 0), else_=1), when.desc(), N.id.desc())
          .limit(limit + len(skip)))
     return [a for a in session.scalars(q) if a.id not in skip][:limit]
 

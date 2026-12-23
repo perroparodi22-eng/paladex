@@ -72,6 +72,16 @@ def test_a_translation_must_keep_the_headlines_numbers_and_say_something():
     assert tt.is_machine("mymemory") and not tt.is_machine("anthropic:claude") and not tt.is_machine(None)
 
 
+def test_what_people_see_first_does_not_wait_behind_a_backlog(db):
+    old_serbian = _add(db, SR, "sr", days=60)
+    dull_serbian = _add(db, "Позив на седницу удружења пчелара", "sr", days=2)
+    english = _add(db, "Honey exports from India fall as US duties bite", "en", days=3, key="news_bee_culture")
+    old_english = _add(db, "Honey prices firm as packers look for white honey", "en", days=50, key="news_bee_culture")
+    assert min(old_serbian.relevance_score, english.relevance_score, old_english.relevance_score) >= tt.MIN_RELEVANCE
+    assert dull_serbian.relevance_score < tt.MIN_RELEVANCE
+    assert tt.candidates(db, 10, set()) == [english, old_serbian, dull_serbian, old_english]
+
+
 @respx.mock
 def test_pending_headlines_are_translated_in_order_of_use_and_labelled(on, api):
     db = on
@@ -91,9 +101,9 @@ def test_pending_headlines_are_translated_in_order_of_use_and_labelled(on, api):
 
     respx.get(tt.API_URL).mock(side_effect=reply)
     stats = tt.translate_pending(db, pause=0)
-    # the unreadable languages first (the relevant article before the dull one), then Spanish, then English;
+    # the relevant headlines first (the unreadable language, then Spanish, then English), then the dull one;
     # Italian is never asked
-    assert asked == ["sr|it", "sl|it", "es|it", "en|it"] and stats["translated"] == 4 and stats["rejected"] == 0
+    assert asked == ["sr|it", "es|it", "en|it", "sl|it"] and stats["translated"] == 4 and stats["rejected"] == 0
     db.expire_all()
     assert db.get(NewsArticle, serbian.id).title_it == IT and db.get(NewsArticle, serbian.id).ai_model == "mymemory"
     assert db.get(NewsArticle, serbian.id).title == SR                       # the original is never touched

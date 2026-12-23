@@ -39,7 +39,8 @@ export interface YtdSection {
 }
 
 export interface YtdLeaders {
-  year: number; prev_year: number; flow: 'import' | 'export'; rows: YtdFigure[]; count: number; is_demo: boolean
+  /** the same year on both sides: early in a year, still the one just ended */
+  year: number; prev_year: number; is_current_year: boolean; flow: 'import' | 'export'; rows: YtdFigure[]; count: number; is_demo: boolean
 }
 
 const MONTHS: Record<Lang, string[]> = {

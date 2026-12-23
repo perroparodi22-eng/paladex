@@ -32,6 +32,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from urllib.parse import urlsplit
 
+from ..pages_first import step_by_step
+
 log = logging.getLogger(__name__)
 
 MAX_PDF_PAGES = 200
@@ -197,7 +199,7 @@ def pdf_to_text(content: bytes) -> tuple[str, int, int]:
     parts: list[str] = []
     with pdfplumber.open(io.BytesIO(content)) as pdf:
         total = len(pdf.pages)
-        for page in pdf.pages[:MAX_PDF_PAGES]:
+        for page in step_by_step(pdf.pages[:MAX_PDF_PAGES]):
             try:
                 parts.append(page.extract_text() or "")
             except Exception:  # noqa: BLE001 - one unreadable page does not hide the others

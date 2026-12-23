@@ -64,7 +64,7 @@ function Tile({ tile, showType, twoLineDetail }: { tile: PriceTile; showType: bo
     native: `${fmtNumber(tile.price_value, lang, 2)} ${tile.currency}/${tile.unit}${tile.terms ? ` · ${tile.terms}` : ''}`,
   })
   // USDA colour grades arrive as raw English keys ("light amber"): name them like the Prices page.
-  const detail = [variety(tile.variety), tile.color_grade ? colorLabel(tile.color_grade, t) : null].filter(Boolean).join(' · ')
+  const detail = [variety(tile.variety, tile.variety_raw), tile.color_grade ? colorLabel(tile.color_grade, t) : null].filter(Boolean).join(' · ')
 
   return (
     <Link to={tile.link} title={tip} className="group flex min-w-0 flex-col bg-white px-3.5 pb-3 pt-3 transition-colors hover:bg-paper">

@@ -122,7 +122,7 @@ export function NewsFilters({ state, facets, update, toggle }: {
           })}
           {otherCountries.length > 0 && (
             <select
-              className="field !w-auto !py-1 !pl-2.5 pr-8 text-[0.92rem] text-charcoal-soft"
+              className="field !w-auto max-w-full !py-1 !pl-2.5 pr-8 text-[0.92rem] text-charcoal-soft"
               value=""
               aria-label={t('news.f.otherCountries')}
               onChange={(e) => e.target.value && toggle('countries', e.target.value)}

@@ -2,7 +2,7 @@
 import { fmtMoney, fmtNumber } from '@/lib/format'
 import type { Lang } from '@/lib/types'
 import type {
-  Amount, CostBasis, CostItem, CostKind, Destination, FreightBasis, Incoterm, PriceUnit, Quote, QuoteBody,
+  CostBasis, CostItem, CostKind, Destination, FreightBasis, Incoterm, PriceUnit, Quote, QuoteBody,
   QuoteStatus, Rate,
 } from './types'
 
@@ -62,10 +62,6 @@ export function fmtPlain(v: number | null | undefined, lang: Lang, max = 4): str
   let digits = 0
   while (digits < max && Math.abs(v * 10 ** digits - Math.round(v * 10 ** digits)) > 1e-9) digits += 1
   return fmtNumber(v, lang, digits)
-}
-
-export function amountOf(a: Amount | null | undefined, ccy: 'eur' | 'usd'): number | null {
-  return a ? a[ccy] : null
 }
 
 /** "17,3 %", "1,9 ¢/kg", "0 %", "Esente", or the published text. */

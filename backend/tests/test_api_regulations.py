@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
+from paladex.api import regulations
 from paladex.collectors import tariffs as tr
 from paladex.models import RegulationItem, Source, TariffMeasure
 from paladex.services import tariffs as svc
@@ -161,6 +162,23 @@ def test_duties_empty_state(api):
     arg = next(o for o in d["origins"] if o["iso3"] == "ARG")
     assert arg["us"]["ad_case"]["case_number"] == "A-357-823" and arg["us"]["ad_case"]["documents"] == []
     assert arg["us"]["ad_case"]["fr_search_url"].startswith("https://www.federalregister.gov/documents/search?")
+
+
+def test_a_quota_whose_period_is_over_is_marked(db, run_with_routes, pin_today, monkeypatch):
+    """1 January, before the tariff is read again: last year's balance is not today's."""
+    run_with_routes("eu_tariff_xi", xi_routes())
+    quota = db.scalars(select(TariffMeasure).where(TariffMeasure.quota_order_number == "099990")).first()
+
+    def ended_on(day: date) -> bool:
+        class Clock(date):
+            @classmethod
+            def today(cls):
+                return day
+        monkeypatch.setattr(regulations, "date", Clock)
+        return regulations.serialize_measure(quota, None)["quota"]["ended"]
+
+    assert ended_on(date(2026, 12, 31)) is False
+    assert ended_on(date(2027, 1, 1)) is True
 
 
 def test_duties_grouped_per_origin_and_jurisdiction(api, db, run_with_routes, pin_today):
