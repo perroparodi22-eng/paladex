@@ -24,6 +24,8 @@ export interface Quota {
 
 export interface QuotaPeriod { valid_from: string; valid_to: string | null; volume_kg: number | null; duty_text: string | null }
 
+export interface NextDutyInfo { valid_from: string; valid_to: string | null; duty_text: string }
+
 export interface DutyRow {
   id: number
   series_key: string
@@ -42,6 +44,8 @@ export interface DutyRow {
   quota: Quota | null
   valid_from: string | null
   valid_to: string | null
+  /** The duty that follows this one, once published, when this one is about to end. */
+  next_duty?: NextDutyInfo | null
   legal_reference: string | null
   legal_url: string | null
   consult_url: string | null

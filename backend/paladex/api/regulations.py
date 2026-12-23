@@ -212,6 +212,7 @@ def serialize_measure(m: TariffMeasure, src: Source | None) -> dict:
         "quota": quota,
         "valid_from": iso(m.valid_from),
         "valid_to": iso(m.valid_to),
+        "next_duty": extra.get("next_duty"),
         "legal_reference": m.legal_reference,
         "legal_url": m.legal_url,
         "consult_url": m.consult_url,

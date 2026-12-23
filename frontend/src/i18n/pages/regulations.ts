@@ -34,6 +34,7 @@ const it = {
   'duties.publishedText': 'Testo pubblicato: {text}',
   'duties.validFrom': 'dal {date}',
   'duties.validTo': 'fino al {date}',
+  'duties.next': 'Dal {from}: dazio {duty}',
   'duties.unavailable': 'Dato non disponibile',
   'duties.noOwnMeasures': 'Nessuna misura specifica per questa origine',
   'duties.domestic': 'Origine nazionale: nessun dazio d\'importazione',
@@ -77,6 +78,7 @@ const it = {
   'quota.status.exhausted': 'Esaurito',
   'quota.status.blocked': 'Bloccato',
   'quota.status.ended': 'Periodo concluso',
+  'quota.criticalNote': 'Critico: la dogana chiede una garanzia a chi importa. Succede quando è stato usato il 90 % del contingente, ma anche dal primo giorno, per esempio se è nuovo.',
   'quota.inQuota': 'entro il contingente',
 
   // US anti-dumping
@@ -195,6 +197,7 @@ const en: typeof it = {
   'duties.publishedText': 'Published text: {text}',
   'duties.validFrom': 'from {date}',
   'duties.validTo': 'until {date}',
+  'duties.next': 'From {from}: duty {duty}',
   'duties.unavailable': 'Data not available',
   'duties.noOwnMeasures': 'No measure specific to this origin',
   'duties.domestic': 'Domestic origin: no import duty',
@@ -236,6 +239,7 @@ const en: typeof it = {
   'quota.status.exhausted': 'Exhausted',
   'quota.status.blocked': 'Blocked',
   'quota.status.ended': 'Period over',
+  'quota.criticalNote': 'Critical: customs asks importers for a guarantee. It happens once 90% of the quota is used, but also from the first day, for example when it is new.',
   'quota.inQuota': 'within the quota',
 
   'ad.title': 'US anti-dumping',

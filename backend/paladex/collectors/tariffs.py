@@ -288,6 +288,7 @@ XI_QUOTA_SEARCH_URL = f"{XI_BASE}/quotas/search"
 XI_GEO_URL = XI_BASE + "/geographical_areas/{geo_id}"
 XI_ERGA_OMNES = "1011"
 XI_QUOTA_MAX_PAGES = 10              # the quota search pages by 5 definitions
+ENDS_SOON_DAYS = 60                  # a duty ending within these days: read also what follows it
 XI_MIRROR_NOTE = ("UK Online Trade Tariff, XI (Northern Ireland) service: the UK government's mirror of EU TARIC "
                   "(Open Government Licence v3.0). Legally binding: EU TARIC and the EU act.")
 
@@ -860,11 +861,22 @@ class _XiRead:
     geos: dict[str, XiGeo] = field(default_factory=dict)
     inline_quotas: dict[str, XiQuota] = field(default_factory=dict)
     next_periods: dict[str, dict] = field(default_factory=dict)       # order number -> the quota's next period
+    # (CN line, measure type, area) -> the duty that follows one about to end
+    next_duties: dict[tuple[str, str, str], dict] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
 
     @property
     def all_codes(self) -> set[str]:
         return {lf.code for lf in self.leaves}
+
+    def next_duty(self, m: XiMeasure, code: str) -> dict | None:
+        """What follows `m` on this line; for the whole heading, only when every line has the same."""
+        if m.end is None or m.order_number is not None:
+            return None
+        lines = sorted(self.all_codes) if code == XI_COMMODITY else [code]
+        found = [self.next_duties.get((line, m.type_id, m.geo_id)) for line in lines]
+        same = {(n["duty_text"], n["valid_from"], n["valid_to"]) if n else None for n in found}
+        return found[0] if len(same) == 1 else None
 
     def add(self, com: XiCommodity, codes: set[str], doc: FetchResult) -> None:
         for m in com.measures:
@@ -916,6 +928,7 @@ class XiEuTariffCollector(Collector):
         selected, problems = select_xi_tariff_measures(com)
         for p in problems:
             ctx.warn(f"XI: {p}")
+        self._read_next_duties(ctx, read, [s.measure for s in selected])
 
         groups: dict[str, tuple[str, ...] | None] = {}
         quotas: dict[str, XiQuota | None] = {}
@@ -1093,6 +1106,30 @@ class XiEuTariffCollector(Collector):
         }
         return True
 
+    def _read_next_duties(self, ctx: CollectContext, read: _XiRead, measures: list[XiMeasure]) -> None:
+        """A reduced duty that ends within weeks normally goes on with another measure, already published
+        and often at a lower rate (New Zealand: 4.30 % until 31 December, then 0 %). Its lines are asked
+        for as of the day after, so that nobody reads the end of a measure as the end of the reduced
+        duty. Only noted next to the duty in force (`next_duty`), and only when it can be read. Quotas
+        have their own (`_read_next_period`)."""
+        ending: dict[date, set[str]] = {}
+        for m in measures:
+            if m.order_number is None and m.end and today() <= m.end <= today() + timedelta(days=ENDS_SOON_DAYS):
+                ending.setdefault(m.end + timedelta(days=1), set()).update(read.codes[m.sid])
+        for day, code in sorted((d, c) for d, codes in ending.items() for c in codes):
+            try:
+                doc = self._fetch(ctx, XI_COMMODITY_URL.format(code=code), f"XI commodity {code}, from {day}",
+                                  params={"as_of": day.isoformat()})
+                follow, _ = select_xi_tariff_measures(parse_xi_commodity(doc.content, code))
+            except CollectorError as exc:                       # a side note never stops the duties in force
+                log.info("XI: what applies to %s from %s could not be read: %s", code, day, exc)
+                continue
+            for n in (s.measure for s in follow):
+                if n.start is not None and n.start > today() and n.order_number is None and n.duty.text:
+                    read.next_duties[(code, n.type_id, n.geo_id)] = {
+                        "valid_from": n.start.isoformat(), "valid_to": n.end.isoformat() if n.end else None,
+                        "duty_text": n.duty.text, "source_url": doc.url}
+
     def _group_members(self, ctx: CollectContext, geo_id: str) -> tuple[str, ...] | None:
         try:
             doc = self._fetch(ctx, XI_GEO_URL.format(geo_id=geo_id), f"XI geographical area {geo_id}")
@@ -1167,6 +1204,7 @@ class XiEuTariffCollector(Collector):
             "conditions": list(m.conditions) or None,
             "needs_review": s.needs_review,
             "review_reason": s.reason,
+            "next_duty": read.next_duty(m, code),
         }
         quota_fields: dict[str, Any] = {"quota_order_number": m.order_number}
         if quota is not None:
