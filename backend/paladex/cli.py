@@ -89,14 +89,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "init-db":
         print(f"Database ready at {settings.db_path}")
     elif args.cmd == "collect":
-        from .collectors.registry import IMPORT_ERRORS, all_collectors
-        from .collectors.runner import post_collection_hooks, run_collector
+        from .collectors.registry import IMPORT_ERRORS, get_collector
+        from .collectors.runner import run_all
 
-        keys = args.keys or [c.key for c in all_collectors()]
-        for k in keys:
-            res = run_collector(k, trigger="cli", force=args.force)
-            print(json.dumps(res, ensure_ascii=False, default=str))
-        post_collection_hooks()
+        unknown = [k for k in args.keys if get_collector(k) is None]
+        if unknown:
+            print(f"Unknown source(s): {', '.join(unknown)}. `python -m paladex sources` lists them.", file=sys.stderr)
+            return 2
+        run_all(trigger="cli", force=args.force, keys=args.keys or None,
+                on_result=lambda res: print(json.dumps(res, ensure_ascii=False, default=str), flush=True))
         for mod, err in IMPORT_ERRORS.items():
             print(f"IMPORT ERROR {mod}: {err}", file=sys.stderr)
     elif args.cmd == "sources":
@@ -166,15 +167,15 @@ def _import_starter_data(verbose: bool = False) -> dict | None:
 
     def progress(_stage: str) -> None:
         if verbose:
-            print("  Preparazione dei dati iniziali (solo la prima volta, meno di un minuto)...\n"
-                  "  Preparing the initial data (first time only, under a minute)...", flush=True)
+            print("  Preparazione dei dati inclusi nel programma (meno di un minuto)...\n"
+                  "  Preparing the data included in the program (under a minute)...", flush=True)
 
     res = starter.import_if_needed(progress=progress)
     if res and verbose:
         n = sum(res["inserted"].values())
         when = (res.get("data_collected_until") or "")[:16].replace("T", " ")
         if n == 0:
-            print("  I dati iniziali sono già tutti presenti. / The initial data is already all here.\n", flush=True)
+            print("  I dati inclusi sono già tutti presenti. / The included data is already all here.\n", flush=True)
             return res
         print(f"  Dati reali pronti: {n} valori dalle fonti ufficiali (raccolti fino al {when} UTC).\n"
               f"  Ora l'applicazione li aggiorna da sola in background.\n"

@@ -28,6 +28,7 @@ from ..db import get_db
 from ..models import Country, Source
 from ..models_companies import CompanyRecord, CompanyRole, MeasureKind
 from ..reference import companies_web
+from ..reference.countries import EU_MEMBERS
 from .common import demo_clause, freshness, iso, source_brief
 
 router = APIRouter(prefix="/companies", tags=["companies"])
@@ -42,10 +43,6 @@ UNAVAILABLE = "unavailable"    # an official list exists but cannot be used (log
 UNVERIFIED = "unverified"      # not researched yet
 STATUS_ORDER = [FIGURES, REGISTER, UNAVAILABLE, NONE, UNVERIFIED]
 
-EU_MEMBERS = (
-    "AUT", "BEL", "BGR", "HRV", "CYP", "CZE", "DNK", "EST", "FIN", "FRA", "DEU", "GRC", "HUN", "IRL",
-    "ITA", "LVA", "LTU", "LUX", "MLT", "NLD", "POL", "PRT", "ROU", "SVK", "SVN", "ESP", "SWE",
-)
 EU_AUTHORITIES = {
     "ITA": "ISTAT (Istituto nazionale di statistica)", "DEU": "Destatis (Statistisches Bundesamt)",
     "FRA": "Direction générale des douanes et droits indirects (DGDDI)",
@@ -143,7 +140,7 @@ _EU_REASON_IT = ("Le statistiche ufficiali del commercio estero sono pubblicate 
 _EU_REASON_EN = ("Official foreign trade statistics are published by product and partner country, never by company: "
                  "individual company data are confidential by law (Regulations (EC) No 223/2009 and (EU) 2019/2152). "
                  "Public registers of honey packers or exporters: not checked.")
-for _iso in EU_MEMBERS:
+for _iso in sorted(EU_MEMBERS):
     AVAILABILITY[_iso] = _entry(
         NONE, EU_AUTHORITIES.get(_iso, "Istituto nazionale di statistica / Eurostat"), EU_URL, _EU_REASON_IT, _EU_REASON_EN)
 

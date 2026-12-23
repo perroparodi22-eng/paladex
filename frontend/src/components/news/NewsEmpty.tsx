@@ -1,15 +1,16 @@
 // Honest empty states for /notizie: nothing collected yet (feeds fill it on the next update),
 // or nothing matching the current filters.
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Loader2, Newspaper, RefreshCw, SearchX } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Note } from '@/components/ui'
 import { useI18n } from '@/i18n'
 import { api } from '@/lib/api'
+import { useCollectStatus } from '@/lib/collect'
 import { fmtAgo } from '@/lib/format'
 import { isMirror } from '@/lib/mirror'
-import type { CollectState, SourceInfo } from '@/lib/types'
+import type { SourceInfo } from '@/lib/types'
 import { utc } from './bits'
 import type { NewsListResponse } from './types'
 
@@ -17,11 +18,7 @@ export function NoNewsYet({ updated, newsSources }: { updated: NewsListResponse[
   const { t, lang } = useI18n()
   const qc = useQueryClient()
   const [notice, setNotice] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null)
-  const collect = useQuery({
-    queryKey: ['collect-status'],
-    queryFn: () => api.get<CollectState>('/collect/status'),
-    refetchInterval: (query) => (query.state.data?.running ? 3000 : 30000),
-  })
+  const collect = useCollectStatus()
   const running = collect.data?.running ?? false
   const keys = newsSources.filter((s) => s.enabled).map((s) => s.key)
 

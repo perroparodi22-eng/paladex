@@ -196,15 +196,8 @@ function NewsFields({ p, set, o }: { p: RuleParams; set: SetParams; o: OptionsRe
 
 function RegulationFields({ p, set, o }: { p: RuleParams; set: SetParams; o: OptionsResponse }) {
   const { t } = useI18n()
+  const { docType, issuer } = useLabels()
   const juris = strList(p.jurisdictions)
-  const jl = (k: string) => {
-    const s = t(`alerts.j.${k}`)
-    return s === `alerts.j.${k}` ? k : s
-  }
-  const dl = (k: string) => {
-    const s = t(`alerts.doc.${k}`)
-    return s === `alerts.doc.${k}` ? k : s
-  }
   const types = new Map<string, number>()
   for (const d of o.regulation.doc_types) {
     if (!juris.length || juris.includes(d.jurisdiction)) types.set(d.key, (types.get(d.key) ?? 0) + d.count)
@@ -215,13 +208,13 @@ function RegulationFields({ p, set, o }: { p: RuleParams; set: SetParams; o: Opt
       <div>
         <span className="label">{t('alerts.f.jurisdictions')}</span>
         <Checks selected={juris} onChange={(v) => set({ ...p, jurisdictions: v })}
-          items={o.regulation.jurisdictions.map((j) => ({ key: j.key, label: jl(j.key), hint: t('alerts.f.docsCount', { n: j.count }) }))} />
+          items={o.regulation.jurisdictions.map((j) => ({ key: j.key, label: issuer(j.key), hint: t('alerts.f.docsCount', { n: j.count }) }))} />
         {!juris.length && <p className="text-sm text-muted mt-1">{t('alerts.f.anyJurisdiction')}</p>}
       </div>
       <div>
         <span className="label">{t('alerts.f.docTypes')}</span>
         <Checks selected={strList(p.doc_types)} onChange={(v) => set({ ...p, doc_types: v })}
-          items={[...types.entries()].map(([k, n]) => ({ key: k, label: dl(k), hint: String(n) }))} />
+          items={[...types.entries()].map(([k, n]) => ({ key: k, label: docType(k), hint: String(n) }))} />
         {!strList(p.doc_types).length && <p className="text-sm text-muted mt-1">{t('alerts.f.allTypes')}</p>}
       </div>
       <div className="md:col-span-2">
@@ -279,9 +272,10 @@ function TradeFields({ p, set, o }: { p: RuleParams; set: SetParams; o: OptionsR
 
 /** A short default name, e.g. "Argentina millefiori +5%" (the owner can change it). */
 export function suggestName(type: AlertType, p: RuleParams, fns: {
-  t: (k: string, v?: Record<string, string | number>) => string; country: (c: string) => string; variety: (v: string) => string; lang: Lang
+  t: (k: string, v?: Record<string, string | number>) => string; country: (c: string) => string; variety: (v: string) => string
+  issuer: (code: string) => string; lang: Lang
 }, o?: OptionsResponse): string {
-  const { t, country, variety } = fns
+  const { t, country, variety, issuer } = fns
   const sign = (d: unknown) => (d === 'down' ? '−' : d === 'any' ? '±' : '+')
   switch (type) {
     case 'price_change':
@@ -295,7 +289,7 @@ export function suggestName(type: AlertType, p: RuleParams, fns: {
       return `${t('alerts.tpl.news_keyword.title')}: ${parts.join(', ')}`.slice(0, 200)
     }
     case 'regulation': {
-      const j = strList(p.jurisdictions).map((k) => t(`alerts.j.${k}`))
+      const j = strList(p.jurisdictions).map(issuer)
       return `${t('alerts.tpl.regulation.title')}${j.length ? ` (${j.join(', ')})` : ''}`
     }
     case 'trade_change': {
@@ -312,7 +306,7 @@ export function RuleEditor({ rule, options, optionsLoading, onDone }: {
   onDone: () => void
 }) {
   const { t, lang } = useI18n()
-  const { country, variety } = useLabels()
+  const { country, variety, issuer } = useLabels()
   const qc = useQueryClient()
   const [type, setType] = useState<AlertType | null>(rule?.alert_type ?? null)
   const [params, setParams] = useState<RuleParams>(rule?.params ?? {})
@@ -320,7 +314,7 @@ export function RuleEditor({ rule, options, optionsLoading, onDone }: {
   const [nameTouched, setNameTouched] = useState(Boolean(rule))
   const [formKey, setFormKey] = useState(0)          // remounts the fields when a template / example is picked
 
-  const fns = useMemo(() => ({ t, country, variety, lang }), [t, country, variety, lang])
+  const fns = useMemo(() => ({ t, country, variety, issuer, lang }), [t, country, variety, issuer, lang])
   useEffect(() => {
     if (!nameTouched && type) setName(suggestName(type, params, fns, options))
   }, [type, params, nameTouched, fns, options])

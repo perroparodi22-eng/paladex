@@ -33,6 +33,12 @@ export function fmtDuty(r: DutyRow, lang: Lang, freeLabel: string): string {
   return additional ? `+ ${text}` : text
 }
 
+/** A published percentage in the reader's format ("8.60 %" -> "8,6 %"); any other text as it is. */
+export function fmtDutyText(text: string, lang: Lang): string {
+  const m = /^(\d+(?:\.\d+)?) ?%$/.exec(text.trim())
+  return m ? `${trimmed(Number(m[1]), lang)} %` : text
+}
+
 export function fmtKg(kg: number | null | undefined, lang: Lang): string {
   return fmtTonnes(kg ?? null, lang)
 }

@@ -9,8 +9,6 @@ Collectors are tested offline against files in tests/fixtures/ using respx to mo
 """
 from __future__ import annotations
 
-import os
-import re
 from pathlib import Path
 
 import httpx

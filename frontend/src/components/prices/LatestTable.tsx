@@ -144,7 +144,7 @@ export function LatestTable({ rows, unit, colorOf, toggle }: {
               const rowId = p.row_id ?? p.row_ids?.[0]
               const figure: FigureRef | null = rowId && orig ? {
                 table: 'price_observations', row_id: rowId, row_ids: p.row_ids, value: orig.value, unit: orig.unit, currency: orig.currency,
-                label: `${r.origin_iso3 ? country(r.origin_iso3) : r.origin_label ?? ''} · ${variety(r.variety)}${r.color_grade ? ` · ${colorLabel(r.color_grade, t)}` : ''} · ${fmtPeriodLabel(r.period_label, lang)}`,
+                label: `${r.origin_iso3 ? country(r.origin_iso3) : r.origin_label ?? ''} · ${variety(r.variety, r.variety_raw)}${r.color_grade ? ` · ${colorLabel(r.color_grade, t)}` : ''} · ${fmtPeriodLabel(r.period_label, lang)}`,
                 country_iso3: r.origin_iso3, period_label: r.period_label,
                 shown: p.value !== null ? { value: toUnit(p.value, unit), unit, currency: r.currency } : null,
               } : null
@@ -168,7 +168,7 @@ export function LatestTable({ rows, unit, colorOf, toggle }: {
                     {r.organic && <Badge tone="forest" className="ml-1.5">{t('prices.organic')}</Badge>}
                   </td>
                   <td className="min-w-[7rem] xl:min-w-[8rem]" title={r.variety_raw.join(', ')}>
-                    {variety(r.variety)}
+                    {variety(r.variety, r.variety_raw)}
                     {anyColour && r.color_grade && <span className="xl:hidden block text-[0.8rem] text-charcoal-soft">{colorLabel(r.color_grade, t)}</span>}
                   </td>
                   {anyColour && <td className={clsx(FULL, 'whitespace-nowrap text-charcoal-soft')}>{r.color_grade ? colorLabel(r.color_grade, t) : '—'}</td>}

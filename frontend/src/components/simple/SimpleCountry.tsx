@@ -10,10 +10,13 @@ export function CountryYtdPanel({ p, name }: { p: CountryProfile; name: string }
   const exp = p.trade.export.ytd
   const imp = p.trade.import.ytd
   // the year the figures belong to (in January the newest monthly data are still last year's)
-  const year = exp?.own?.year ?? imp?.own?.year ?? (Number(p.today?.slice(0, 4)) || new Date().getFullYear())
+  const own = exp?.own ?? imp?.own
+  const year = own?.year ?? (Number(p.today?.slice(0, 4)) || new Date().getFullYear())
+  const running = own?.is_current_year ?? true
   if (!exp && !imp) return null
   return (
-    <Panel title={t('simple.country.ytdTitle', { y: year })} eyebrow={t('simple.country.ytdEyebrow')} className="mb-5">
+    <Panel title={running ? t('simple.country.ytdTitle', { y: year }) : String(year)}
+      eyebrow={t(running ? 'simple.country.ytdEyebrow' : 'simple.country.ytdEyebrowPast')} className="mb-5">
       <div className="grid gap-5 xl:grid-cols-2" data-simple-ytd>
         {exp && (
           <div className="min-w-0">

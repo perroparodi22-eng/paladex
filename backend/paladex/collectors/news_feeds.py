@@ -2,7 +2,7 @@
 
 Every feed in `FEEDS` becomes its own `Collector` subclass (and therefore its own row on
 the "Fonti" page, with its own schedule, run history and freshness). Items are parsed with
-feedparser from the bytes downloaded by `ctx.fetch` (so every raw feed is archived), then
+feedparser from the bytes downloaded by `ctx.fetch` (which keeps each feed's last copy), then
 handed to `services.news.ingest_article` through `ctx.add_news`, which applies the honey
 relevance gate, de-duplication, tagging and scoring.
 
@@ -48,17 +48,19 @@ import threading
 import time
 import types
 from abc import abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 
 import feedparser
+import httpx
 from sqlalchemy.exc import IntegrityError
 
 from ..enums import Reliability, SourceKind
 from ..models import utcnow
+from ..reference.countries import country_name, lookup_iso3
 from ..services import news as news_service
-from .base import CollectContext, Collector, CollectorError
+from .base import CollectContext, Collector, CollectorError, polite_request
 
 FEED_ACCEPT = "application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5"
 DEFAULT_MAX_ENTRY_AGE_DAYS = 365   # older items in a feed (archives) are skipped
@@ -124,13 +126,25 @@ _EDITIONS = {
     "ja": ("ja", "JP", "JP:ja", "giapponese"),
     "es-419": ("es-419", "US", "US:es-419", "spagnolo, America Latina"),
     "fr": ("fr", "FR", "FR:fr", "francese"),
+    "ro": ("ro", "RO", "RO:ro", "rumeno"),
+    "uk": ("uk", "UA", "UA:uk", "ucraino"),
+    "sr": ("sr", "RS", "RS:sr", "serbo"),
+    "bg": ("bg", "BG", "BG:bg", "bulgaro"),
+    "cs": ("cs", "CZ", "CZ:cs", "ceco"),
+    "sk": ("sk", "SK", "SK:sk", "slovacco"),
+    "fi": ("fi", "FI", "FI:fi", "finlandese"),
+    "no": ("no", "NO", "NO:no", "norvegese"),
+    "lt": ("lt", "LT", "LT:lt", "lituano"),
+    "lv": ("lv", "LV", "LV:lv", "lettone"),
 }
 _EDITIONS_EN = {
     "en": "English, US edition", "en-GB": "English, UK edition", "it": "Italian",
     "es-AR": "Spanish, Argentina edition", "es-ES": "Spanish, Spain edition",
     "pt-BR": "Portuguese, Brazil edition", "de": "German",
     "en-IN": "English, India edition", "vi": "Vietnamese", "zh": "Chinese", "th": "Thai", "ja": "Japanese",
-    "es-419": "Spanish, Latin America", "fr": "French",
+    "es-419": "Spanish, Latin America", "fr": "French", "ro": "Romanian", "uk": "Ukrainian", "sr": "Serbian",
+    "bg": "Bulgarian", "cs": "Czech", "sk": "Slovak", "fi": "Finnish", "no": "Norwegian", "lt": "Lithuanian",
+    "lv": "Latvian",
 }
 
 
@@ -425,10 +439,6 @@ COUNTRY_FEEDS: list[FeedSpec] = [
     _country("ca_alberta_beekeepers", "CAN", "Alberta Beekeepers Commission",
              "https://www.albertabeekeepers.ca/feed/", "https://www.albertabeekeepers.ca/", "en",
              kind="association", reliability=_IND, label_it="notizie (Canada)", label_en="news (Canada)"),
-    _country("nz_farmersweekly_apiculture", "NZL", "Farmers Weekly NZ",
-             "https://www.farmersweekly.co.nz/tag/apiculture/feed/",
-             "https://www.farmersweekly.co.nz/tag/apiculture/", "en", kind="tag",
-             label_it="apicoltura (Nuova Zelanda)", label_en="apiculture (New Zealand)"),
     _country("au_ahbic", "AUS", "Australian Honey Bee Industry Council", "https://honeybee.org.au/feed/",
              "https://honeybee.org.au/", "en", kind="association", reliability=_IND,
              label_it="notizie (Australia)", label_en="news (Australia)"),
@@ -548,9 +558,6 @@ COUNTRY_FEEDS: list[FeedSpec] = [
     _country("ch_bienenzeitung", "CHE", "Schweizerische Bienen-Zeitung", "https://www.bienenzeitung.ch/feed/",
              "https://www.bienenzeitung.ch/", "de", kind="sector",
              label_it="notizie (Svizzera)", label_en="news (Switzerland)"),
-    _country("pl_portalpszczelarski", "POL", "Portal Pszczelarski", "https://www.portalpszczelarski.pl/rss",
-             "https://www.portalpszczelarski.pl/", "pl", kind="sector",
-             label_it="notizie (Polonia)", label_en="news (Poland)"),
     _country("pl_agronews_miod", "POL", "AgroNews", "https://agronews.com.pl/?s=mi%C3%B3d&feed=rss2",
              "https://agronews.com.pl/?s=mi%C3%B3d", "pl", kind="search",
              label_it="miele (Polonia)", label_en="honey (Poland)"),
@@ -573,9 +580,6 @@ COUNTRY_FEEDS: list[FeedSpec] = [
     _country("hr_savjetodavna_med", "HRV", "Savjetodavna služba (Ministarstvo poljoprivrede)",
              "https://www.savjetodavna.hr/?s=med&feed=rss2", "https://www.savjetodavna.hr/?s=med", "hr",
              kind="search", reliability=Reliability.OFFICIAL, label_it="miele (Croazia)", label_en="honey (Croatia)"),
-    _country("ba_capital_med", "BIH", "Capital.ba", "https://www.capital.ba/tag/med/feed/",
-             "https://www.capital.ba/tag/med/", "bs", kind="tag",
-             label_it="miele (Bosnia ed Erzegovina)", label_en="honey (Bosnia and Herzegovina)"),
     _country("ba_agroportal_med", "BIH", "Agroportal.ba", "https://agroportal.ba/?s=med&feed=rss2",
              "https://agroportal.ba/?s=med", "bs", kind="search",
              label_it="miele (Bosnia ed Erzegovina)", label_en="honey (Bosnia and Herzegovina)"),
@@ -664,12 +668,10 @@ _GN_OWNER_NOTE = ("Attivata su richiesta del titolare (novembre 2026) per avere 
 
 def _gn_country(key: str, country: str, label: str, label_en: str, query: str, edition: str, *,
                 window: str, native: bool) -> FeedSpec:
-    import dataclasses
-
     spec = _gn(key, label, query, edition, max_age=None, label_en=label_en, window=window)
     months = "dell'ultimo anno" if window == "1y" else "degli ultimi 90 giorni"
     months_en = "from the last year" if window == "1y" else "from the last 90 days"
-    return dataclasses.replace(
+    return replace(
         spec, key=f"news_google_{key}", country=country, home_tag=native, require_country=not native,
         on_by_default=True, max_entry_age_days=DEFAULT_MAX_ENTRY_AGE_DAYS,
         expected_update=f"Ricerca su Google controllata ogni 3 ore (articoli {months})",
@@ -705,6 +707,36 @@ GOOGLE_COUNTRY_FEEDS: list[FeedSpec] = [
     # sauce, a shampoo, keycaps), none of them news.
     _gn_country("jp_hachimitsu", "JPN", "miele in Giappone, stampa giapponese", "honey in Japan, Japanese press",
                 "(はちみつ OR 蜂蜜 OR ハチミツ) (輸入 OR 価格 OR 養蜂 OR 生産量 OR 国産)", "ja", window="90d", native=True),
+    # 23 Dec 2026: the farm papers read for these countries had carried no honey story since spring, or
+    # never. The national press writes about it: prices paid to beekeepers, quotas, harvests.
+    _gn_country("ua_med", "UKR", "miele in Ucraina, stampa ucraina", "honey in Ukraine, Ukrainian press",
+                "intitle:мед (експорт OR ціна OR ціни OR пасічники OR бджолярі OR бджолярство OR квота)",
+                "uk", window="1y", native=True),
+    _gn_country("rs_med", "SRB", "miele in Serbia, stampa serba", "honey in Serbia, Serbian press",
+                "(intitle:med OR intitle:pčelari) (pčelari OR pčelarstvo OR otkup OR cena OR izvoz) "
+                "-site:nezavisne.com -site:bl-portal.com -site:mojagradiska.com",       # papers of Bosnia
+                "sr", window="1y", native=True),
+    _gn_country("bg_med", "BGR", "miele in Bulgaria, stampa bulgara", "honey in Bulgaria, Bulgarian press",
+                "intitle:мед (пчелари OR пчеларство OR износ OR цена OR добив OR кошери)", "bg", window="1y", native=True),
+    _gn_country("cz_med", "CZE", "miele in Cechia, stampa ceca", "honey in Czechia, Czech press",
+                "(intitle:med OR intitle:medu OR intitle:včelaři) (včelaři OR včelařství OR dovoz OR cena OR produkce)",
+                "cs", window="1y", native=True),
+    _gn_country("sk_med", "SVK", "miele in Slovacchia, stampa slovacca", "honey in Slovakia, Slovak press",
+                "(intitle:med OR intitle:medu OR intitle:včelári) (včelári OR včelárstvo OR dovoz OR cena OR produkcia)",
+                "sk", window="1y", native=True),
+    _gn_country("fi_hunaja", "FIN", "miele in Finlandia, stampa finlandese", "honey in Finland, Finnish press",
+                "(intitle:hunaja OR intitle:hunajan OR intitle:hunajasato) "
+                "(mehiläishoitajat OR mehiläistarhaajat OR tuonti OR hinta OR tuotanto OR sato)",
+                "fi", window="1y", native=True),
+    _gn_country("no_honning", "NOR", "miele in Norvegia, stampa norvegese", "honey in Norway, Norwegian press",
+                "intitle:honning (birøktere OR birøkter OR birøkt OR import OR pris OR produksjon)",
+                "no", window="1y", native=True),
+    _gn_country("lt_medus", "LTU", "miele in Lituania, stampa lituana", "honey in Lithuania, Lithuanian press",
+                "(intitle:medus OR intitle:medaus OR intitle:bitininkai) "
+                "(bitininkai OR bitininkystė OR kaina OR eksportas OR derlius)", "lt", window="1y", native=True),
+    _gn_country("lv_medus", "LVA", "miele in Lettonia, stampa lettone", "honey in Latvia, Latvian press",
+                "(intitle:medus OR intitle:biškopji) (biškopji OR biškopība OR cena OR eksports OR raža)",
+                "lv", window="1y", native=True),
 ]
 FEEDS += GOOGLE_COUNTRY_FEEDS
 
@@ -715,13 +747,14 @@ FEEDS += GOOGLE_COUNTRY_FEEDS
 #
 # "Make the news bigger, add more countries' news about honey and companies related to honey, of
 # each country, and make sure they live update." Seventy countries had no news source at all
-# (Central America and the Caribbean, most of Asia, the Middle East, Africa). Each gets one search
+# (Central America and the Caribbean, most of Asia, the Middle East, Africa); eleven more had one that
+# brought nothing (end of the list). Each gets one search
 # in the language its press mostly writes in for a foreign reader (English, Spanish, French or
 # Portuguese): "honey" in the headline, the country's name or adjective, and a sector word
 # (beekeepers, exports, prices, production, companies, cooperatives). An item is kept only when its
-# own headline or excerpt names the country (`country_words`), or when the paper carries the
-# country's name ("Jamaica Observer") and the text names no other country; it is then tagged with
-# that country.
+# own headline or excerpt names the country (`country_words`), or when the paper is of the country (its
+# site ends in .nz, or it is called "Jamaica Observer") and the text names no other country; it is then
+# tagged with that country.
 # Checked every 3 hours like every feed; on by default; each can be switched off on the Fonti page.
 _WORLD_QUERY = {
     "en": ('intitle:honey ({a}) (beekeepers OR beekeeping OR export OR exports OR price OR prices OR production '
@@ -732,8 +765,9 @@ _WORLD_QUERY = {
            'OR entreprise OR coopérative) -"lune de miel"'),
     "pt": ('intitle:mel ({a}) (apicultores OR apicultura OR exportação OR produção OR preço OR empresa '
            'OR cooperativa) -"lua de mel"'),
+    "ro": "intitle:miere ({a}) (apicultori OR apicultură OR preț OR export OR producție OR tone)",
 }
-_WORLD_EDITION = {"en": "en", "es": "es-419", "fr": "fr", "pt": "pt-BR"}
+_WORLD_EDITION = {"en": "en", "es": "es-419", "fr": "fr", "pt": "pt-BR", "ro": "ro"}
 # iso3: (language, the first words go in the search, every word identifies the country in a headline)
 WORLD_NEWS_COUNTRIES: dict[str, tuple[str, tuple[str, ...]]] = {
     # Central America and the Caribbean
@@ -813,19 +847,30 @@ WORLD_NEWS_COUNTRIES: dict[str, tuple[str, tuple[str, ...]]] = {
     "MDG": ("fr", ("Madagascar", "malgache", "malgaches")),
     # Oceania
     "NCL": ("fr", ('"Nouvelle-Calédonie"', "calédonien", "calédonienne")),
+    # 23 Dec 2026: countries whose own feeds above had brought no honey story since the summer, or never.
+    # New Zealand's only one (Farmers Weekly) has refused automated reading since mid-December: the
+    # manuka fraud and recall of that month reached the app only through Croatian and Chinese papers.
+    "NZL": ("en", ('"New Zealand"', "manuka", "NZ")),
+    # not "Turkey": also the bird, in recipes with honey
+    "TUR": ("en", ("Turkish", "Türkiye", "Anatolian", "Hürriyet", '"Daily Sabah"')),
+    "IRL": ("en", ("Irish", "Ireland")),
+    "CYP": ("en", ("Cyprus", "Cypriot")),
+    "BEL": ("fr", ("Belgique", "belge", "wallon", "belges", "wallons", "wallonne", "Wallonie")),
+    "PRT": ("pt", ("Portugal", "português", "portuguesa", "portugueses")),
+    "MDA": ("ro", ("Moldova", "moldovenească", "moldovenesc", "moldoveni")),
+    "ROU": ("ro", ("România", "românească", "românesc", "români")),
+    "URY": ("es", ("Uruguay", "uruguaya", "uruguayo", "uruguayos")),
+    "VEN": ("es", ("Venezuela", "venezolana", "venezolano", "venezolanos")),
+    "XKX": ("en", ("Kosovo", "Kosovar")),
 }
 
 
 def _gn_world(iso3: str) -> FeedSpec:
-    import dataclasses
-
-    from ..reference.countries import country_name
-
     lang, words = WORLD_NEWS_COUNTRIES[iso3]
     query = _WORLD_QUERY[lang].format(a=" OR ".join(words[:3]))
     spec = _gn_country(f"{iso3.lower()}_honey", iso3, f"miele in {country_name(iso3, 'it')}",
                        f"honey in {country_name(iso3, 'en')}", query, _WORLD_EDITION[lang], window="1y", native=False)
-    return dataclasses.replace(spec, country_words=tuple(news_service.fold(w.strip('"')) for w in words))
+    return replace(spec, country_words=tuple(news_service.fold(w.strip('"')) for w in words))
 
 
 GOOGLE_WORLD_FEEDS: list[FeedSpec] = [_gn_world(iso3) for iso3 in WORLD_NEWS_COUNTRIES]
@@ -886,6 +931,18 @@ def _entry_link(entry: dict) -> str | None:
     return link
 
 
+# Two-letter domains sold to anybody: no evidence of where an outlet is ("com.co" and the like are).
+_GENERIC_DOMAINS = frozenset({"co", "io", "tv", "ai", "fm", "cc", "ws", "to", "gg", "ly", "la", "sh", "im", "ag", "vc", "sc"})
+
+
+def _outlet_country(site: str | None) -> str | None:
+    """ISO3 of the country whose internet domain an outlet uses (https://www.rnz.co.nz -> NZL)."""
+    labels = (urlsplit(site or "").hostname or "").split(".")
+    if len(labels) < 2 or (labels[-1] in _GENERIC_DOMAINS and labels[-2] not in ("com", "net", "org", "gov", "edu")):
+        return None
+    return lookup_iso3("GB" if labels[-1] == "uk" else labels[-1]) if len(labels[-1]) == 2 else None
+
+
 def _google_snippet(description: str | None) -> str | None:
     """Google News descriptions are a link to the article (+ outlet name), sometimes a list
     of related headlines from other outlets. Neither is an excerpt: keep only real text
@@ -910,7 +967,8 @@ def parse_feed(content: bytes, spec: FeedSpec | None = None) -> tuple[list[dict]
     """Parse RSS 2.0 / RSS 1.0 / Atom bytes into ingestable items.
 
     Returns (items, warnings). Raises CollectorError when the document is not a feed at all.
-    Each item: {url, title, published_at, snippet, image_url, publisher, language}.
+    Each item: {url, title, published_at, snippet, image_url, publisher, language, outlet_country}
+    (`outlet_country`: Google News items only, see `_outlet_country`).
     """
     parsed = feedparser.parse(content)
     warnings: list[str] = []
@@ -969,6 +1027,7 @@ def parse_feed(content: bytes, spec: FeedSpec | None = None) -> tuple[list[dict]
             "publisher": publisher,
             "language": news_service.normalise_language(e.get("language")) or feed_lang
             or (spec.language if spec else None),
+            "outlet_country": _outlet_country(src.get("href")) if family == "google_news" else None,
         })
     return items, warnings
 
@@ -979,7 +1038,7 @@ def parse_feed(content: bytes, spec: FeedSpec | None = None) -> tuple[list[dict]
 
 
 # Google News: one search every few seconds at most, across all the searches of the program. With
-# about eighty searches switched on, a start-up collection would send them in one burst, and Google
+# about a hundred searches switched on, a start-up collection would send them in one burst, and Google
 # answers a burst with "429 Too Many Requests" (16 Nov 2026: refused after about 45 searches read
 # one second apart). The pause only spreads the requests out; a search that is refused all the same
 # shows as failed on the Fonti page and is read again at its next turn.
@@ -1010,9 +1069,19 @@ class FeedCollector(Collector):
     def feed(self) -> FeedSpec:
         ...
 
+    @property
+    def download_url(self) -> str:
+        return self.feed.url
+
+    def download(self, client: httpx.Client, last_hit: dict[str, float]) -> httpx.Response:
+        if self.feed.family == "google_news":
+            _google_pause()
+        return polite_request(client, "GET", self.feed.url, headers={"Accept": FEED_ACCEPT}, last_hit=last_hit)
+
     def collect(self, ctx: CollectContext) -> None:
         spec = self.feed
-        if spec.family == "google_news" and ctx._own_client:   # no waiting when a test supplies the client
+        # No waiting when the answer is ready (`download`) or a test supplies the client.
+        if spec.family == "google_news" and ctx._own_client and not ctx.downloads:
             _google_pause()
         doc = ctx.fetch(spec.url, headers={"Accept": FEED_ACCEPT}, title=spec.name)
         # An archive feed is read again even when its file has not changed: its older entries were
@@ -1020,40 +1089,49 @@ class FeedCollector(Collector):
         # counted as unchanged).
         if doc.unchanged and not ctx.force and spec.max_entry_age_days <= DEFAULT_MAX_ENTRY_AGE_DAYS:
             return
-        items, warnings = parse_feed(doc.content, spec)
-        for w in warnings[:5]:
-            ctx.warn(w)
-        if len(warnings) > 5:
-            ctx.warn(f"... e altri {len(warnings) - 5} avvisi di lettura del feed")
+        items, problems = parse_feed(doc.content, spec)
+        for p in problems[:5]:
+            ctx.note(p)                 # a blemish of the publisher's file: every readable article is read
+        if problems and not items:
+            ctx.warn(f"Nessun articolo leggibile nel feed ({problems[0]})")
         oldest = utcnow() - timedelta(days=spec.max_entry_age_days)
         # The raw feed is committed first, then each article on its own: a failure on one
         # item (e.g. the same article stored concurrently by another feed) loses nothing else.
         ctx.checkpoint()
-        home = spec.country if spec.home_tag else None
+        search = spec.family == "google_news"
+        moved = news_service.archive_moves((i["publisher"], i["published_at"]) for i in items) if search else set()
         for item in items:
+            outlet = item.pop("outlet_country")
             if item["published_at"] is not None and item["published_at"] < oldest:
                 ctx.counters.count("filtered")  # archive item, not news
                 continue
-            if spec.family == "google_news" and news_service.is_shop_listing(item.get("title"), item.get("publisher")):
+            if (item["publisher"], item["published_at"]) in moved:
+                ctx.counters.count("filtered")  # the day the paper moved its archive, not the story's
+                continue
+            if search and news_service.is_shop_listing(item["title"], item["publisher"], item["language"]):
                 ctx.counters.count("filtered")  # a product page or a social post, not an article
                 continue
-            item_home = home
-            if spec.require_country:
+            home = None
+            if spec.home_tag:
+                # a search in Serbian also finds the papers of Montenegro, one in Czech those of Slovakia
+                home = outlet or spec.country
+            elif spec.require_country:
                 text = f"{news_service.strip_html(item['title'])}\n{news_service.strip_html(item.get('snippet') or '')}"
                 named = news_service.tag_countries(text)
                 if spec.country in named:
                     pass
                 elif news_service.mentions(text, spec.country_words):
-                    item_home = spec.country    # named in the search's own words: tagged with the country
-                elif not named and news_service.mentions(item.get("publisher"), spec.country_words):
-                    # a paper of the country ("Jamaica Observer", "Times of Oman") writing about honey
-                    # without naming any country: home news
-                    item_home = spec.country
+                    home = spec.country    # named in the search's own words: tagged with the country
+                elif not named and (outlet == spec.country
+                                    or news_service.mentions(item.get("publisher"), spec.country_words)):
+                    # a paper of the country (its site ends in .nz, or it is called "Jamaica Observer")
+                    # writing about honey without naming any country: home news
+                    home = spec.country
                 else:
                     ctx.counters.count("filtered")  # the search matched, but the item is not about the country
                     continue
             try:
-                ctx.add_news(**item, home_country=item_home)
+                ctx.add_news(**item, home_country=home)
                 ctx.checkpoint()
             except IntegrityError:
                 ctx.session.rollback()
@@ -1065,12 +1143,12 @@ class FeedCollector(Collector):
                 ctx.warn(f"Articolo non salvato ({str(item.get('url', ''))[:120]}): {type(exc).__name__}: {exc}"[:400])
 
 
-def _schedule(index: int) -> dict:
-    """Every 3 hours, staggered: feeds are spread over the 3-hour cycle and the hour."""
-    return {"trigger": "cron", "hour": f"{index % 3}-23/3", "minute": (7 + 11 * index) % 60}
+# Every 3 hours, all the feeds together: they are downloaded side by side in a couple of minutes, and
+# what depends on them (quality checks, alerts, translations) is then updated once.
+FEED_SCHEDULE = {"trigger": "cron", "hour": "*/3", "minute": 7}
 
 
-def _make_collector(spec: FeedSpec, index: int) -> type[FeedCollector]:
+def _make_collector(spec: FeedSpec) -> type[FeedCollector]:
     attrs = {
         "__module__": __name__,
         "__doc__": f"News feed: {spec.name} ({spec.url}) [URL {spec.verified}]",
@@ -1086,7 +1164,7 @@ def _make_collector(spec: FeedSpec, index: int) -> type[FeedCollector]:
         "expected_update_en": spec.expected_update_en,
         "expected_max_age_days": spec.expected_max_age_days,
         "terms_note": spec.terms_note,
-        "schedule": _schedule(index),
+        "schedule": FEED_SCHEDULE,
         # Google News RSS is offered for personal, non-commercial use: opt-in from the Fonti page.
         "default_enabled": spec.family != "google_news" or spec.on_by_default,
         "feed": property(lambda self, _s=spec: _s),
@@ -1096,11 +1174,11 @@ def _make_collector(spec: FeedSpec, index: int) -> type[FeedCollector]:
 
 
 FEED_COLLECTORS: dict[str, type[FeedCollector]] = {}
-for _i, _spec in enumerate(FEEDS):
-    _cls = _make_collector(_spec, _i)
+for _spec in FEEDS:
+    _cls = _make_collector(_spec)
     globals()[_cls.__name__] = _cls
     FEED_COLLECTORS[_spec.key] = _cls
-del _i, _spec, _cls
+del _spec, _cls
 
 
 def feed_spec(key: str) -> FeedSpec | None:

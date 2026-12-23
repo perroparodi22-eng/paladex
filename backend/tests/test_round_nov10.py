@@ -36,7 +36,7 @@ def test_country_feeds_are_registered_one_or_two_per_country(db):
         assert len(f.key) <= 60 and len(f.name) <= 200 and f.name_en
         per_country[f.country] = per_country.get(f.country, 0) + 1
     assert all(1 <= n <= 3 for n in per_country.values()), per_country
-    assert len(COUNTRY_FEEDS) == 93 and len(per_country) == 57
+    assert len(COUNTRY_FEEDS) == 90 and len(per_country) == 56
     # the origins the importer watches and its own markets are covered
     assert {"ARG", "UKR", "BRA", "MEX", "URY", "HUN", "ROU", "SRB", "CHN", "VNM", "IND", "TUR", "ITA", "ESP"} <= set(per_country)
     src = _news_source(db, "news_ar_infocampo_miel")
@@ -288,8 +288,8 @@ def test_every_european_country_has_one_or_two_news_feeds():
     per_country: dict[str, int] = {}
     for f in COUNTRY_FEEDS:
         per_country[f.country] = per_country.get(f.country, 0) + 1
-    assert len(europe) == 39 and not europe - set(per_country), sorted(europe - set(per_country))
-    assert all(1 <= per_country[c] <= 3 for c in europe)
+    assert len(europe) == 40 and europe - set(per_country) == {"XKX"}      # Kosovo: a Google News search instead
+    assert all(1 <= per_country[c] <= 3 for c in europe - {"XKX"})
     south_america = {c["iso3"] for c in countries() if c.get("region") == "South America"}
     assert len(south_america) == 10 and not south_america - set(per_country)
     assert all(1 <= per_country[c] <= 3 for c in south_america)
@@ -404,7 +404,9 @@ def test_replaced_feeds_are_removed_when_never_used_and_switched_off_otherwise(d
 def test_google_searches_for_china_india_vietnam_are_on_and_the_generic_ones_stay_opt_in(db):
     from paladex.collectors.news_feeds import GOOGLE_COUNTRY_FEEDS
 
-    assert {f.country for f in GOOGLE_COUNTRY_FEEDS} == {"CHN", "IND", "VNM", "THA", "JPN"}   # Thailand, Japan: 15 Nov
+    assert {f.country for f in GOOGLE_COUNTRY_FEEDS} == {"CHN", "IND", "VNM", "THA", "JPN",      # Thailand, Japan: 15 Nov
+                                                         # the national press, 23 Dec
+                                                         "UKR", "SRB", "BGR", "CZE", "SVK", "FIN", "NOR", "LTU", "LVA"}
     rows = {s.key: s for s in db.scalars(select(Source).where(Source.category == "news"))}
     for f in GOOGLE_COUNTRY_FEEDS:
         assert rows[f.key].enabled is True and rows[f.key].country_iso3 == f.country

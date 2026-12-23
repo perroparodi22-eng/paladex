@@ -242,6 +242,46 @@ def test_discrepancy_detection(api, db, sources):
     assert api.get("/api/prices/discrepancies?price_type=producer").json()["total"] == 0
 
 
+def test_honeys_a_source_names_apart_are_never_averaged_or_compared(api, db, sources):
+    """23 Dec 2026: Cuneo's 'Rododendro' (8.00) and 'Millefiori di Alta Montagna' (7.25), both of the kind
+    "other", were shown as one honey at 7.625, a price nobody published, and Siena's 'Miele (selezionati)' was
+    listed as disagreeing with it. A kind that does not say which honey it is goes with the source's own name."""
+    usda, onm = sources
+    p = _ym(1)
+    ita = dict(period=p, origin="ITA", market="ITA", currency="EUR", variety="other")
+    add_price(db, usda, value=8.0, variety_raw="Rododendro", **ita)
+    add_price(db, usda, value=7.25, variety_raw="Millefiori di Alta Montagna", terms="", **ita)
+    add_price(db, onm, value=6.0, variety_raw="Miele (selezionati)", **ita)
+    # one honey written in two ways is still one honey, and so are two names of a kind that says enough
+    for ym, raw in ((_ym(3), "Honeydew"), (_ym(2), "Honey Dew")):
+        add_price(db, usda, period=ym, value=4.0, variety="honeydew", variety_raw=raw)
+    add_price(db, usda, period=p, value=3.0, variety_raw="Mixed Flower", terms="drums")
+    add_price(db, usda, period=p, value=3.2, variety_raw="Polyfloral", terms="drums", color="white", market="USA")
+    db.query(PriceObservation).filter(PriceObservation.terms == "").update({"terms": None})
+    db.commit()
+
+    series = api.get("/api/prices/series?price_type=wholesale_bulk&currency=EUR&origin=ITA").json()["series"]
+    assert sorted((s["variety_raw"], s["points"][-1]["value"]) for s in series) == [
+        (["Miele (selezionati)"], 6.0), (["Millefiori di Alta Montagna"], 7.25), (["Rododendro"], 8.0)]
+    latest = api.get("/api/prices/latest?price_type=wholesale_bulk&currency=EUR").json()["rows"]
+    assert sorted(r["latest"]["value"] for r in latest if r["origin_iso3"] == "ITA") == [6.0, 7.25, 8.0]
+    dew = [r for r in latest if r["variety"] == "honeydew"]
+    assert len(dew) == 1 and dew[0]["previous"]["period_label"] == _ym(3)
+    assert len({r["series_id"] for r in latest}) == len(latest)
+    country = api.get("/api/countries/ITA").json()["prices"]["groups"][0]["rows"]
+    assert sorted((r["variety_raw"], r["price_value"]) for r in country) == [
+        ("Miele (selezionati)", 6.0), ("Millefiori di Alta Montagna", 7.25), ("Rododendro", 8.0)]
+    bar = next(b for b in api.get("/api/prices/compare?price_type=wholesale_bulk&currency=EUR").json()["bars"] if b["key"] == "ITA")
+    assert {(c["variety_raw"][0], c["value"]) for c in bar["components"]} == {
+        ("Miele (selezionati)", 6.0), ("Millefiori di Alta Montagna", 7.25), ("Rododendro", 8.0)}
+    assert api.get("/api/prices/discrepancies").json()["total"] == 0
+    # the same honey from two sources is compared, and called by its name
+    add_price(db, onm, value=6.4, variety_raw="Miele - Rododendro", **{**ita, "terms": "x"})
+    db.commit()
+    items = api.get("/api/prices/discrepancies").json()["items"]
+    assert [(d["variety"], d["variety_raw"], d["min"], d["max"]) for d in items] == [("other", "Rododendro", 7.04, 8.8)]
+
+
 def test_latest_changes_respect_gaps_and_staleness(api, db, sources):
     usda, _ = sources
     # ARG: latest month, the month before is MISSING, one year earlier exists

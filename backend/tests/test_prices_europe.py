@@ -76,3 +76,26 @@ def test_end_to_end_producer_prices_per_kg_and_a_second_run_changes_nothing(run_
     assert res2["status"] == "no_change" and res2["new"] == 0, res2
     with session_factory() as s:
         assert len(_rows(s)) == n
+
+
+def test_the_closed_table_is_never_late_and_its_prices_stay_when_eurostat_removes_it(run_with_routes, session_factory):
+    """Eurostat's note of 11 May 2026: the table is discontinued, nothing replaces the honey price."""
+    from paladex.api.common import freshness
+    from paladex.collectors.registry import get_collector
+
+    collector = get_collector("eurostat_honey_prices")
+    assert collector.expected_max_age_days is None and "2024" in collector.expected_update
+    gone = (404, b'{"error": [{"status": 404,"id": 100,"label": "ERR_NOT_FOUND_4: APRI_AP_ANOUTA (DATA_FLOW:ALL,1.0) '
+                 b'is not available for dissemination."}]}', "application/json")
+    # on a computer that has nothing yet, a missing table is a failure
+    res = run_with_routes("eurostat_honey_prices", {pe.EUROSTAT_PRICE_URL: gone})
+    assert res["status"] == "failed" and "404" in res["error"], res
+    assert run_with_routes("eurostat_honey_prices", {pe.EUROSTAT_PRICE_URL: (200, REAL, "application/json")})["new"] > 300
+    with session_factory() as s:
+        n = len(_rows(s))
+        source = s.scalars(select(Source).where(Source.key == "eurostat_honey_prices")).one()
+        assert freshness(source, date(2027, 6, 1))["status"] == "unknown"          # neither current nor late
+    res = run_with_routes("eurostat_honey_prices", {pe.EUROSTAT_PRICE_URL: gone})
+    assert res["status"] == "no_change" and not res["warnings"], res
+    with session_factory() as s:
+        assert len(_rows(s)) == n

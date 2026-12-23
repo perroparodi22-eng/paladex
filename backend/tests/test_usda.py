@@ -213,6 +213,16 @@ def test_market_month(line, issue, expected):
     ("Grand Total", ("WLD", None)),
     ("GUINEA", ("GIN", None)),         # every ISO country is recognised
     ("ATLANTIS", (None, None)),        # not a country: skipped, not invented
+    # as printed in the issues of 2024-2026
+    ("QUEBECA, CANADA", ("CAN", "QUEBEC")),
+    ("PRINCE EDWARD ISLAND. CANADA", ("CAN", "PRINCE EDWARD ISLAND")),
+    ("BRITISH COLUMBIA (INTERIOR)", ("CAN", "BRITISH COLUMBIA (INTERIOR)")),
+    ("CANADA", ("CAN", None)),
+    ("GAMBIA, THE", ("GMB", None)),
+    ("KOSOVO", ("XKX", None)),
+    ("ST. LUCIA", ("LCA", None)),
+    ("NAOERO", ("NRU", None)),
+    ("NE", (None, None)),              # a postal code only in the table of the US states
 ])
 def test_ace_origin(label, expected):
     assert ace_origin(label) == expected
@@ -298,6 +308,7 @@ def by_key(parse):
 
 MARCH_2025 = "real_fvmhoney_2025-03-28_p1-3-4.pdf"
 OCTOBER_2026 = "real_fvmhoney_2026-10-30_p1-2-11.pdf"
+NOVEMBER_2026 = "real_fvmhoney_2026-11-30_p1-2-6-7.pdf"
 DECEMBER_2024 = "real_fvmhoney_2024-12-26_p1-2-6.pdf"
 JUNE_2025_FIRST = "real_fvmhoney_2025-06-30_first_p1-2.pdf"
 JUNE_2025_CORRECTED = "real_fvmhoney_2025-06-30_corrected_p1-2.pdf"
@@ -355,9 +366,30 @@ def test_real_march_2025_issue():
     assert (quebec.origin_iso3, quebec.region, quebec.kilograms) == ("CAN", "QUEBEC", 738)
     [total] = [r for r in p.imports if r.origin_iso3 == "WLD"]
     assert (total.kilograms, total.value) == (4565860, 10989273)
-    # BULGARIA prints 7 cells for 8 columns: skipped, never realigned by guess
-    assert p.warnings == ["import tables: 1 row(s) whose cells do not match the column header skipped "
-                          "(p.3 BULGARIA (7/8 cells))"]
+    # BULGARIA prints 7 cells for 8 columns, but '-' for the month's kilograms: nothing imported, no row lost
+    assert p.warnings == [] and not [r for r in p.imports if r.origin_iso3 == "BGR"]
+
+
+def test_real_november_2026_issue():
+    """The first issue that prints some states as postal codes (NE, OK, OR) and, again, "CanoLight Amber" for
+    Canola: every price row of its pages is read."""
+    p = real(NOVEMBER_2026)
+    assert p.issue_date == date(2026, 11, 30) and p.market_month == (2026, 10) and p.warnings == []
+    assert Counter(x.section for x in p.prices) == {"beekeeper": 51, "canadian_beekeeper": 3, "importer": 19}
+    states = {x.label: x for x in p.prices if x.label_as_printed in ("NE", "OK", "OR")}
+    assert {k: (x.value, x.color_grade, x.descriptor, x.origin_iso3) for k, x in states.items()} == {
+        "NEBRASKA": (2.23, "light amber", "Wildflower", "USA"), "OKLAHOMA": (2.23, "light amber", "Wildflower", "USA"),
+        "OREGON": (2.23, "white", "Wildflower", "USA")}
+    assert [(x.descriptor, x.variety, x.color_grade, x.low, x.high, x.value) for x in p.prices
+            if x.section == "canadian_beekeeper"] == [
+        ("Canola", "rapeseed", "white", 1.75, 1.95, 1.85),          # "CanoLight Amber  White"
+        ("Canola", "rapeseed", "light amber", None, None, 1.95),    # floral source of the row above
+        ("Canola", "rapeseed", "white", None, None, 2.15)]          # "Canoloa"
+    # CBP names: "GAMBIA, THE", "NAOERO" (Nauru); SYRIA leaves the month blank
+    labels = {r.origin_label: r.origin_iso3 for r in p.imports}
+    assert labels["GAMBIA, THE"] == "GMB" and labels["NAOERO"] == "NRU"
+    assert [(r.hts_code, r.kilograms, r.value) for r in p.imports if r.origin_iso3 == "WLD"] == [
+        ("0409000010", 701471, 6667149), ("0409000005", 1607043, 6385725)]
 
 
 def test_real_october_2026_issue():
@@ -453,10 +485,73 @@ def test_real_import_table_without_title_is_skipped_not_filed_under_the_table_ab
     parse = real(MAY_2026_IMPORTS)
     assert parse.issue_date == date(2026, 5, 29) and parse.market_month == (2026, 4)
     assert {(r.hts_code, r.page, r.year, r.month) for r in parse.imports} == {("0409000065", 2, 2026, 4)}
-    assert len(parse.imports) == 86
+    assert len(parse.imports) == 87
     assert [(r.kilograms, r.value) for r in parse.imports if r.origin_iso3 == "UKR"] == [(12366, 97431)]
     assert [w[:110] for w in parse.warnings if "without a title" in w] == [
         "p.3: import table without a title (after 'Natural Honey, Not For Retail Sale, Amber or Darker (HTS Cod') - its"]
+
+
+def test_text_layout_labels_of_real_issues():
+    """Lines as printed in the issues of July 2024 (no label column for Canada, "MISSIPPI", "DAKOTAS"),
+    November 2025 ("Dakota" in mixed case, "CanoLight Amber") and May 2026 ("INDIAIA")."""
+    text = "\n".join([
+        "Volume XLV - Number 11      Issued Monthly      November 28, 2025",
+        "HONEY MARKET FOR THE MONTH OF OCTOBER 2025",
+        "Prices paid to beekeepers for extracted, unprocessed honey in major producing states by packers.",
+        "Colorado   Clover            Extra Light Amber   $2.85",
+        "Dakota     Buckwheat         Light Amber         $1.65",
+        "                             Amber               $1.90",
+        "           CanoLight Amber   White               $1.65",
+        "                             Extra Light Amber   $1.70",
+        "DAKOTAS    Clover            White               $1.85",
+        "MISSIPPI   Tallow            Light Amber         $2.00",
+        "LA         Clover            White               $1.85",         # Louisiana or Light Amber: not guessed
+        "Prices paid to Canadian Beekeepers for unprocessed, bulk honey in U. S. currency, f.o.b. shipping point.",
+        "           Canola            Extra Light         $1.35",
+        "           Mixed Flower      White               $1.35 - $1.43",
+        "Prices paid to importers for bulk honey, duty paid, containers included, ex-dock or point of entry.",
+        "INDIA      Mustard           White               $1.08",
+        "INDIAIA    Mixed             Extra Light Amber   $1.15",
+        "                             Light Amber         $1.09 - $1.19",
+    ])
+    p = parse_honey_report_lines(lines_from_text(text))
+    assert [(x.label, x.label_as_printed, x.origin_iso3, x.descriptor, x.color_grade, x.value) for x in p.prices] == [
+        ("Colorado", "Colorado", "USA", "Clover", "extra light amber", 2.85),
+        ("Dakota", "Dakota", "USA", "Buckwheat", "light amber", 1.65),
+        ("Dakota", "Dakota", "USA", "Buckwheat", "amber", 1.90),
+        ("Dakota", "Dakota", "USA", "Canola", "white", 1.65),
+        ("Dakota", "Dakota", "USA", "Canola", "extra light amber", 1.70),
+        ("DAKOTA", "DAKOTAS", "USA", "Clover", "white", 1.85),
+        ("MISSISSIPPI", "MISSIPPI", "USA", "Tallow", "light amber", 2.00),
+        ("CANADA", "", "CAN", "Canola", "extra light amber", 1.35),
+        ("CANADA", "", "CAN", "Mixed Flower", "white", 1.39),
+        ("INDIA", "INDIA", "IND", "Mustard", "white", 1.08),
+        ("INDIA", "INDIAIA", "IND", "Mixed", "extra light amber", 1.15),
+        ("INDIA", "INDIAIA", "IND", "Mixed", "light amber", 1.14),
+    ]
+    assert len(p.warnings) == 1 and "unknown origin 'LA'" in p.warnings[0]
+
+
+def test_import_rows_with_a_blank_or_broken_cell():
+    """A blank month (SYRIA, URUGUAY) is no import; a spreadsheet error in one cell (December 2025's total)
+    does not lose the row; a row with figures for the month and a missing cell is reported."""
+    text = "\n".join([
+        "Volume XLV - Number 12      Issued Monthly      December 31, 2025",
+        "U.S. HONEY IMPORTS BY COUNTRY OF ORIGIN",
+        "Natural Honey, Packaged For Retail Sale (HTS Code 0409000010)   November 2025",
+        "Country of Origin   Kilograms   Value   CIF Value (2)   Total Value (3)   Kilograms   Value   CIF Value (2)"
+        "   Total Value (3)",
+        "SYRIA   $  -   432   $  2,700   $  279   $  2,979",
+        "URUGUAY   -   $  -   $  -   573,204   $  1,512,273   $  132,094   $  1,644,367",
+        "SPAIN   10   $  90   $  100   25   $  200   $  20   $  220",
+        "Grand Total   768,053   $  5,985,217   $  305,946   $  6,291,163   11,380,255   $  64,685,054   $  2,633,443"
+        "   #NAME?",
+    ])
+    p = parse_honey_report_lines(lines_from_text(text))
+    assert [(r.origin_iso3, r.kilograms, r.value, r.total_value, r.ytd) for r in p.imports] == [
+        ("WLD", 768053, 5985217, 6291163, {"kg": 11380255, "value": 64685054, "cif": 2633443, "total": None})]
+    assert p.warnings == ["import tables: 1 row(s) whose cells do not match the column header skipped "
+                          "(p.1 SPAIN (7/8 cells))"]
 
 
 def test_text_layout_floral_source_and_organic_carry_down_the_colour_column():
@@ -730,7 +825,8 @@ def test_honey_report_end_to_end(run_with_routes, session_factory):
             "2026-10-30": "2026-09"}
         assert reports["2025-07-02"].title == "National Honey Report – June 30, 2025 (corrected copy)"
         assert reports["2025-03-28"].url == ESMIS_FILES["2025-03-28"][0]
-        assert reports["2026-10-30"].url == usda.AMS_LATEST_URL and reports["2026-10-30"].raw_document_id
+        # read from the AMS URL, which shows another issue a month later: the archive's own address instead
+        assert reports["2026-10-30"].url == MMN_FILES["2026-10-30"][0] and reports["2026-10-30"].raw_document_id
         state = s.get(AppSetting, "collector_state:usda_honey_report").value
         assert list(state["not_fvmhoney"]) == [ESMIS_FILES["2025-05-15"][0]] and state["esmis_backfill_done"]
 
@@ -785,16 +881,21 @@ def test_honey_report_end_to_end(run_with_routes, session_factory):
         wyoming = one(s, P, current, P.period_label == "2025-05", P.origin_label == "Wyoming")
         assert (wyoming.price_value, wyoming.color_grade, wyoming.extra["corrected_copy"]) == (2.28, "light amber", True)
 
-        # AMS latest issue: the file is overwritten monthly, prices link to the archived bytes
         texas = one(s, P, P.period_label == "2026-09", P.origin_label == "Texas")
         assert (texas.price_value, texas.variety, texas.color_grade) == (2.35, "clover", "white")
-        assert texas.source_url == f"/api/reports/{reports['2026-10-30'].id}/file"
+        assert texas.source_url == MMN_FILES["2026-10-30"][0]
         assert texas.extra["fetched_from"] == usda.AMS_LATEST_URL and texas.published_at == date(2026, 10, 30)
         n_prices, n_reports, n_raw = count(s, P), count(s, Report), count(s, RawDocument)
 
     # second identical run: nothing new, no warning (the misfiled file is remembered), no duplicate rows
     res2 = run_with_routes("usda_honey_report", honey_routes())
     assert res2["status"] == "no_change", res2
+    with session_factory() as s:
+        assert (count(s, PriceObservation), count(s, Report), count(s, RawDocument)) == (n_prices, n_reports, n_raw)
+
+    # every issue read again: the first copy of June 2025 does not push out what replaced it
+    res3 = run_with_routes("usda_honey_report", honey_routes(), force=True)
+    assert (res3["new"], res3["revised"]) == (0, 0), res3
     with session_factory() as s:
         assert (count(s, PriceObservation), count(s, Report), count(s, RawDocument)) == (n_prices, n_reports, n_raw)
 
@@ -818,10 +919,9 @@ def test_honey_report_uses_mirror_when_ams_fails(run_with_routes, session_factor
     assert any("empty National Honey Report release list" in w for w in res["warnings"])
     with session_factory() as s:
         report = one(s, Report)
-        assert report.url == usda.AMS_MIRROR_URL
         rows = s.scalars(select(PriceObservation)).all()
         assert len(rows) == OCT_2026_ROWS
-        assert all(r.source_url == f"/api/reports/{report.id}/file" for r in rows)
+        assert {report.url, *(r.source_url for r in rows)} == {MMN_FILES["2026-10-30"][0]}
         assert all(r.extra["fetched_from"] == usda.AMS_MIRROR_URL for r in rows)
 
 
@@ -866,28 +966,65 @@ def test_honey_report_states_are_separate_price_series(run_with_routes, api):
     assert len({r["series_id"] for r in latest["rows"]}) == len(latest["rows"]) == len(body["series"])
 
 
-def test_honey_report_price_links_survive_the_monthly_overwrite(run_with_routes, api, session_factory):
-    """AMS overwrites fvmhoney.pdf every month: a price parsed from it keeps a link to the exact
-    archived file, not to whatever the URL serves next month."""
-    assert run_with_routes("usda_honey_report", honey_routes())["status"] == "partial"
-    with session_factory() as s:
-        texas = one(s, PriceObservation, PriceObservation.period_label == "2026-09",
-                    PriceObservation.origin_label == "Texas")
-        link, fetched_from = texas.source_url, texas.extra["fetched_from"]
-    assert fetched_from == usda.AMS_LATEST_URL and link.startswith("/api/reports/")
-    # next month the same URL serves a different issue
-    res = run_with_routes("usda_honey_report", honey_routes(**{
-        usda.AMS_LATEST_URL: (200, fx(DECEMBER_2024), "application/pdf")}))
-    assert res["status"] in ("success", "partial", "no_change"), res
-    with session_factory() as s:
-        texas = one(s, PriceObservation, PriceObservation.period_label == "2026-09",
-                    PriceObservation.origin_label == "Texas")
-        assert texas.source_url == link
+def test_honey_report_links_open_the_issue_they_name(run_with_routes, api, session_factory, monkeypatch):
+    """AMS overwrites fvmhoney.pdf every month. While the MyMarketNews archive cannot be read, a price links
+    to the copy of its file kept here, never to whatever the URL serves next month; then the report and its
+    prices get the archive's own address of the issue."""
+    def links() -> tuple[str, str]:
+        with session_factory() as s:
+            texas = one(s, PriceObservation, PriceObservation.period_label == "2026-09",
+                        PriceObservation.origin_label == "Texas")
+            assert texas.extra["fetched_from"] == usda.AMS_LATEST_URL
+            return one(s, Report, Report.report_key == "2026-10-30").url, texas.source_url
+
+    monkeypatch.setattr(usda, "_today", lambda: date(2026, 10, 30))
+    without_archive = honey_routes(**{MMN_PAGE0: None})
+    assert run_with_routes("usda_honey_report", without_archive)["status"] == "partial"
+    report_url, link = links()
+    assert report_url == usda.AMS_LATEST_URL and re.fullmatch(r"/api/reports/\d+/file", link)
+
+    # next month the same URL serves another issue: the report links to the archive's list of all issues
+    monkeypatch.setattr(usda, "_today", lambda: date(2026, 11, 30))
+    res = run_with_routes("usda_honey_report", {
+        **without_archive, usda.AMS_LATEST_URL: (200, fx(DECEMBER_2024), "application/pdf")})
+    assert res["status"] == "partial", res
+    assert links() == (usda.MMN_ISSUES_URL, link)
     got = api.get(link)
     assert got.status_code == 200 and got.content == fx(OCTOBER_2026)
     rows = api.get("/api/prices/latest", params={"price_type": "producer", "source": "usda_honey_report"}).json()
     texas_row = next(r for r in rows["rows"] if r["market_location"] == "Texas" and r["period_label"] == "2026-09")
     assert texas_row["source_url"] == link
+
+    # the archive answers again
+    monkeypatch.setattr(usda, "_today", lambda: date(2026, 12, 1))
+    run_with_routes("usda_honey_report", honey_routes(**{
+        usda.AMS_LATEST_URL: (200, fx(DECEMBER_2024), "application/pdf")}))
+    assert links() == (MMN_FILES["2026-10-30"][0],) * 2
+
+
+def test_honey_report_rows_stored_under_a_misprint_are_withdrawn(run_with_routes, session_factory):
+    """Earlier versions kept "DAKOTAS" and "MISSIPPI" as places of their own and "Canoloa" as a honey: such a
+    row is history once its price is on file under the right name, and stays while it is not."""
+    routes = honey_routes(**ESMIS_MARCH_ONLY)
+    run_with_routes("usda_honey_report", routes)
+    P = PriceObservation
+    with session_factory() as s:
+        rows = s.scalars(select(P).where(P.series_key.contains("|dakota|"), P.period_label == "2026-09")
+                         .order_by(P.series_key)).all()
+        assert len(rows) > 3
+        for i, row in enumerate(rows[:3]):
+            values = {c.key: getattr(row, c.key) for c in P.__table__.columns if c.key != "id"}
+            values["series_key"] = row.series_key.replace("|dakota|", "|dakotas|")
+            if i == 2:
+                values["price_value"] = 9.0
+            s.add(P(**values))
+        s.commit()
+        n = count(s, P, P.is_current.is_(True))
+    run_with_routes("usda_honey_report", routes)
+    with session_factory() as s:
+        assert count(s, P, P.is_current.is_(True)) == n - 2
+        left = one(s, P, P.series_key.contains("|dakotas|"), P.is_current.is_(True))
+        assert left.price_value == 9.0
 
 
 def test_esmis_retry_wait_does_not_hold_the_database_write_lock(run_with_routes, monkeypatch):
@@ -970,13 +1107,15 @@ def test_honey_report_fills_the_esmis_gap_from_mymarketnews(run_with_routes, ses
             MMN_FILES["2025-11-12"][0]: "stored as report 2025-11-12",
             MMN_FILES["2026-09-30"][0]: "stored as report 2026-09-30",
             MMN_FILES["2026-10-23"][0]: "same file as report 2026-09-30",
+            MMN_FILES["2026-10-30"][0]: "address of report 2026-10-30",
         }
+        assert reports["2026-10-30"].url == MMN_FILES["2026-10-30"][0]
         assert len(state["mmn"]["missing"]) == 19 and state["mmn"]["checked"] == date.today().isoformat()
 
         P = PriceObservation
         current = P.is_current.is_(True)
         oct25 = s.scalars(select(P).where(P.raw_document_id == reports["2025-11-12"].raw_document_id)).all()
-        assert len(oct25) == 62 + 9     # 50 beekeeper + 12 importer prices, 9 ACE unit values (Uruguay: no value)
+        assert len(oct25) == 67 + 9     # 55 beekeeper + 12 importer prices, 9 ACE unit values (Uruguay: no value)
         assert {(p.published_at, p.source_url, p.is_current) for p in oct25} == {
             (date(2025, 10, 31), MMN_FILES["2025-11-12"][0], True)}
         assert {(p.period_label, p.extra["corrected_copy"]) for p in oct25 if p.price_type != "import_unit_value"} \
@@ -1002,6 +1141,13 @@ def test_honey_report_fills_the_esmis_gap_from_mymarketnews(run_with_routes, ses
     # same day again: MyMarketNews is not asked twice a day (its routes are gone: a request would fail)
     res2 = run_with_routes("usda_honey_report", honey_routes(**ESMIS_MARCH_ONLY, **{MMN_PAGE0: None}))
     assert res2["status"] == "no_change", res2
+    with session_factory() as s:
+        assert (count(s, PriceObservation), count(s, Report), count(s, RawDocument)) == n
+
+    # every document read again: the re-uploaded September issue does not become a second report
+    res3 = run_with_routes("usda_honey_report", {**honey_routes(**ESMIS_MARCH_ONLY, **{MMN_PAGE0: None}),
+                                                 **mmn_routes(dates=tuple(MMN_FILES))}, force=True)
+    assert (res3["new"], res3["revised"]) == (0, 0), res3
     with session_factory() as s:
         assert (count(s, PriceObservation), count(s, Report), count(s, RawDocument)) == n
 
@@ -1068,13 +1214,27 @@ def test_mymarketnews_is_read_only_while_a_hole_is_new_or_once_a_month(run_with_
     assert any("No issue on file for market month(s)" in w for w in res["warnings"]), res
 
 
-def test_mymarketnews_is_not_read_when_no_month_is_missing(run_with_routes, monkeypatch, session_factory):
+def test_mymarketnews_with_no_month_missing_is_read_once_for_the_address(run_with_routes, monkeypatch, session_factory):
     monkeypatch.setattr(usda, "MMN_GAP_MONTHS", 1)          # only the newest market month is checked
-    routes = honey_routes(**{MMN_PAGE0: None})
-    res = run_with_routes("usda_honey_report", routes)
+    monkeypatch.setattr(usda, "_today", lambda: date(2026, 10, 30))
+
+    def mmn_state() -> dict:
+        with session_factory() as s:
+            return s.get(AppSetting, "collector_state:usda_honey_report").value["mmn"]
+
+    # the archive does not answer: only the address waits, nothing is missing and nobody is warned
+    without_archive = honey_routes(**{MMN_PAGE0: None})
+    res = run_with_routes("usda_honey_report", without_archive)
     assert not [w for w in res["warnings"] if "MyMarketNews" in w or "No issue on file" in w], res["warnings"]
-    with session_factory() as s:
-        assert "mmn" not in s.get(AppSetting, "collector_state:usda_honey_report").value
+    assert mmn_state() == {"attempted": "2026-10-30"}
+
+    monkeypatch.setattr(usda, "_today", lambda: date(2026, 10, 31))
+    assert run_with_routes("usda_honey_report", honey_routes())["warnings"] == []
+    assert mmn_state()["files"] == {MMN_FILES["2026-10-30"][0]: "address of report 2026-10-30"}
+
+    monkeypatch.setattr(usda, "_today", lambda: date(2026, 12, 15))
+    assert run_with_routes("usda_honey_report", without_archive)["status"] == "no_change"
+    assert mmn_state()["attempted"] == "2026-10-31"         # not asked again
 
 
 def test_mymarketnews_unreachable_keeps_the_gap_and_says_so(db, monkeypatch, session_factory):

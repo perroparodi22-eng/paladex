@@ -5,7 +5,7 @@ import { ExternalLink } from 'lucide-react'
 import { Badge, DemoBadge } from '@/components/ui'
 import { useI18n } from '@/i18n'
 import { fmtDate } from '@/lib/format'
-import { fmtDuty, fmtKg, fmtPct, isChapter99, legalLabel } from './format'
+import { fmtDuty, fmtDutyText, fmtKg, fmtPct, isChapter99, legalLabel } from './format'
 import type { DutyRow, Quota } from './types'
 import { pageUrl } from '@/lib/links'
 
@@ -19,7 +19,7 @@ export function QuotaBar({ quota, staleAsOf }: { quota: Quota; staleAsOf?: strin
   const { t, lang } = useI18n()
   const fill = quota.fill_pct
   const width = fill === null ? 0 : Math.min(100, Math.max(0, fill))
-  const status = quota.status ?? ''
+  const status = quota.ended ? 'ended' : quota.status ?? ''
   const statusKey = `regulations.quota.status.${status}`
   const statusLabel = t(statusKey) === statusKey ? status : t(statusKey)
   return (
@@ -56,6 +56,22 @@ export function QuotaBar({ quota, staleAsOf }: { quota: Quota; staleAsOf?: strin
           {quota.last_allocation_date && t('regulations.quota.lastAllocation', { date: fmtDate(quota.last_allocation_date, lang) })}
         </div>
       )}
+      <NextQuota quota={quota} className="text-[0.78rem] text-charcoal-soft" />
+    </div>
+  )
+}
+
+/** The quota that follows, once published: for an exhausted one, the day honey gets cheaper to import. */
+export function NextQuota({ quota, className }: { quota: Quota; className?: string }) {
+  const { t, lang } = useI18n()
+  const next = quota.next_period
+  if (!next) return null
+  return (
+    <div className={className}>
+      {t(`regulations.quota.${quota.ended ? 'new' : 'next'}${next.valid_to ? 'Until' : ''}`, {
+        from: fmtDate(next.valid_from, lang), to: fmtDate(next.valid_to, lang), volume: fmtKg(next.volume_kg, lang),
+      })}
+      {next.duty_text && t('regulations.quota.nextDuty', { duty: fmtDutyText(next.duty_text, lang) })}
     </div>
   )
 }

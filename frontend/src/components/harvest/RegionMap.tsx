@@ -2,37 +2,16 @@
 // app, as on /paesi). One circle per NASA POWER point, coloured by its region's main automatic signal of
 // the last 12 months: filled when the signal touches the last 3 months, a ring when it is older.
 // Loaded lazily by the page (Leaflet needs a browser).
-import type { Feature, FeatureCollection, Geometry } from 'geojson'
 import type { LatLngBoundsExpression, PathOptions } from 'leaflet'
 import { useMemo } from 'react'
 import { CircleMarker, GeoJSON, MapContainer, Tooltip } from 'react-leaflet'
-import { feature } from 'topojson-client'
-import type { GeometryCollection, Topology } from 'topojson-specification'
-import worldData from 'world-atlas/countries-110m.json'
+import { COUNTRY_SHAPES } from '@/components/countries/shapes'
 import { useI18n } from '@/i18n'
 import { fmtPeriod } from '@/lib/format'
 import { CONDITION_COLORS, countryOf, fmtAnomaly, fmtPctOfNormal, regionName } from './format'
 import type { HarvestRegion } from './types'
 import '@/components/countries/map.css'
 
-type AtlasProps = { name: string }
-const topo = worldData as unknown as Topology<{ countries: GeometryCollection<AtlasProps> }>
-const WORLD = feature(topo, topo.objects.countries) as FeatureCollection<Geometry, AtlasProps>
-
-/** Rings crossing the antimeridian (Russia, Fiji) would streak across the map: shift their western points. */
-function unwrapRing(ring: number[][]): number[][] {
-  const crosses = ring.some((p, i) => i > 0 && Math.abs(p[0] - ring[i - 1][0]) > 180)
-  return crosses ? ring.map(([x, y]) => [x < 0 ? x + 360 : x, y]) : ring
-}
-function unwrap(g: Geometry): Geometry {
-  if (g.type === 'Polygon') return { ...g, coordinates: g.coordinates.map(unwrapRing) }
-  if (g.type === 'MultiPolygon') return { ...g, coordinates: g.coordinates.map((poly) => poly.map(unwrapRing)) }
-  return g
-}
-const LAND: FeatureCollection = {
-  ...WORLD,
-  features: WORLD.features.filter((f) => f.id !== '010').map((f) => ({ ...f, geometry: unwrap(f.geometry) })) as Feature[],
-}
 const LAND_STYLE: PathOptions = { fillColor: '#F3EFE3', fillOpacity: 1, color: '#FFFFFF', weight: 0.8, interactive: false }
 const MAX_BOUNDS: LatLngBoundsExpression = [[-75, -230], [88, 230]]
 
@@ -73,7 +52,7 @@ export default function RegionMap({ regions, visible, selected, onSelect, height
       worldCopyJump={false}
       style={{ height, width: '100%' }}
     >
-      <GeoJSON data={LAND} style={() => LAND_STYLE} />
+      <GeoJSON data={COUNTRY_SHAPES} style={() => LAND_STYLE} />
       {regions.flatMap((r) => r.points.map((p) => {
         const shown = visible.has(r.key)
         const color = CONDITION_COLORS[r.condition]

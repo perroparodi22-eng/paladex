@@ -59,6 +59,7 @@ from sqlalchemy import select
 
 from ..enums import DataStatus, Reliability, SourceKind
 from ..models_companies import CompanyRecord, CompanyRole, MeasureKind, record_company, retire_companies
+from ..pages_first import make_way
 from .base import CollectContext, Collector, CollectorError, month_bounds
 from .trade_uruguay_chile import (
     SIE_BASE,
@@ -84,11 +85,6 @@ def _clean(s: Any) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip()
 
 
-def _has_rows(ctx: CollectContext) -> bool:
-    C = CompanyRecord
-    return ctx.session.scalar(select(C.id).where(C.source_id == ctx.source.id).limit(1)) is not None
-
-
 def _has_prefix(ctx: CollectContext, prefix: str) -> bool:
     """Whether the source already holds current records under `prefix` (e.g. this month's register)."""
     C = CompanyRecord
@@ -98,6 +94,7 @@ def _has_prefix(ctx: CollectContext, prefix: str) -> bool:
 
 
 def _add(ctx: CollectContext, *, series_key: str, **fields) -> CompanyRecord:
+    make_way()
     fields.setdefault("reliability", ctx.source.reliability)
     for k in ("reliability", "data_status", "role", "measure_kind"):
         if hasattr(fields.get(k), "value"):
@@ -230,7 +227,7 @@ class UySieHoneyExportersCollector(Collector):
             return
         raw_id, unchanged = ctx.store_raw(doc.url, sie_extract(doc.content), "text/html",
                                           title=f"Uruguay XXI SIE honey exports (NCM 0409) by company, {table.caption}")
-        if unchanged and not ctx.force and _has_rows(ctx):
+        if unchanged and not ctx.force and ctx.has_rows(CompanyRecord):
             log.info("[%s] SIE company table unchanged since the last run", self.key)
             return
         present: set[str] = set()
@@ -401,7 +398,7 @@ class UkHmrcHoneyTradersCollector(Collector):
             return
         raw_id, unchanged = ctx.store_raw(urls["Import"], hmrc_extract(rows), "application/json",
                                           title=f"HMRC traders of commodity {HMRC_CN8} (natural honey) since {first_id}")
-        if unchanged and not ctx.force and _has_rows(ctx):
+        if unchanged and not ctx.force and ctx.has_rows(CompanyRecord):
             log.info("[%s] HMRC trader lists unchanged since the last run", self.key)
             return
         seen: set[tuple[str, int, tuple[int, int]]] = set()

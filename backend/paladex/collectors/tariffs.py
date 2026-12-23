@@ -62,7 +62,7 @@ import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from ..enums import DataStatus, Reliability, SourceKind
@@ -78,6 +78,10 @@ log = logging.getLogger(__name__)
 def today() -> date:
     """Reference date for 'as of' and quota periods (indirection so tests can pin it)."""
     return date.today()
+
+
+class XiNotFound(CollectorError):
+    """The XI service answered 404."""
 
 
 class SchemaDrift(CollectorError):
@@ -855,6 +859,7 @@ class _XiRead:
     docs: dict[str, FetchResult] = field(default_factory=dict)        # sid -> document it was read from
     geos: dict[str, XiGeo] = field(default_factory=dict)
     inline_quotas: dict[str, XiQuota] = field(default_factory=dict)
+    next_periods: dict[str, dict] = field(default_factory=dict)       # order number -> the quota's next period
     problems: list[str] = field(default_factory=list)
 
     @property
@@ -955,7 +960,7 @@ class XiEuTariffCollector(Collector):
                     if key in keys_this_run:            # same type/area/order twice (e.g. overlapping acts)
                         key = f"{key}|{m.sid}"
                     keys_this_run[key] = 1
-                    self._record(ctx, written, key, code, leaf_desc, origin, s, quota, read.docs[m.sid], t)
+                    self._record(ctx, written, key, code, leaf_desc, origin, s, quota, read, t)
         ctx.checkpoint()
 
         if complete:
@@ -975,7 +980,7 @@ class XiEuTariffCollector(Collector):
             raise CollectorError(f"{what}: HTTP {doc.status_code}. The XI API now refuses anonymous access "
                                  f"(a developer key may have been introduced); see api.trade-tariff.service.gov.uk")
         if doc.status_code == 404:
-            raise CollectorError(f"{what}: HTTP 404 for {doc.url} (CN code or API path changed?)")
+            raise XiNotFound(f"{what}: HTTP 404 for {doc.url} (CN code or API path changed?)")
         return doc
 
     def _read_lines(self, ctx: CollectContext) -> _XiRead:
@@ -1043,6 +1048,8 @@ class XiEuTariffCollector(Collector):
                 except Offline:
                     raise
                 except CollectorError as exc:
+                    if isinstance(exc, XiNotFound) and self._read_next_period(ctx, read, lst, sid):
+                        continue
                     ctx.warn(f"XI: quota {lst.order_number}: measure {sid} could not be read ({exc}); not stored "
                              f"this run")
                     complete = False
@@ -1059,6 +1066,32 @@ class XiEuTariffCollector(Collector):
                     continue
                 read.add(one, codes, doc)
         return defs, complete
+
+    def _read_next_period(self, ctx: CollectContext, read: _XiRead, lst: XiQuotaListing, sid: str) -> bool:
+        """A quota's measure for the next year is listed weeks before it applies, and answers 404 when
+        asked for today: ask for the day after the current period. Not a duty in force: it is only
+        noted next to the current quota (`next_period`). False when it is something else."""
+        if lst.definition.valid_to is None:
+            return False
+        start = lst.definition.valid_to + timedelta(days=1)
+        try:
+            doc = self._fetch(ctx, XI_MEASURE_URL.format(sid=sid), f"XI measure {sid} (quota {lst.order_number}, from {start})",
+                              params={"as_of": start.isoformat()})
+            one = parse_xi_measure_document(doc.content, sid)
+        except Offline:
+            raise
+        except CollectorError:
+            return False
+        m = one.measures[0]
+        quota = one.quotas.get(lst.order_number)
+        if m.start is None or m.start <= today():
+            return False
+        read.next_periods[lst.order_number] = {
+            "valid_from": m.start.isoformat(),
+            "valid_to": quota.valid_to.isoformat() if quota and quota.valid_to else None,
+            "volume_kg": quota.volume_kg if quota else None, "duty_text": m.duty.text, "source_url": doc.url,
+        }
+        return True
 
     def _group_members(self, ctx: CollectContext, geo_id: str) -> tuple[str, ...] | None:
         try:
@@ -1108,8 +1141,9 @@ class XiEuTariffCollector(Collector):
 
     # ----------------------------------------------------------------- write
     def _record(self, ctx: CollectContext, written: set[str], key: str, code: str, leaf_desc: dict[str, str | None],
-                origin: str, s: XiSelected, quota: XiQuota | None, doc: FetchResult, t: date) -> None:
+                origin: str, s: XiSelected, quota: XiQuota | None, read: _XiRead, t: date) -> None:
         m = s.measure
+        doc = read.docs[m.sid]
         first = m.legal_acts[0] if m.legal_acts else None
         excluded_origins = sorted({o for o in (xi_geo_to_iso3(e) for e in m.excluded) if o})
         description = m.type_description
@@ -1145,6 +1179,7 @@ class XiEuTariffCollector(Collector):
                 "last_allocation_date": quota.last_allocation.isoformat() if quota.last_allocation else None,
                 "note": "; ".join(quota.problems) or None,
                 "shared_by_group": xi_is_group(m.geo_id),
+                "next_period": read.next_periods.get(m.order_number),
             }
         fields = dict(
             jurisdiction="EU", origin_iso3=origin, hs_code=code, measure_type=s.layer.value,

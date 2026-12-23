@@ -357,10 +357,6 @@ def region_of_point(point_key: str) -> Region | None:
     return _POINT_REGION.get(point_key)
 
 
-def all_points() -> list[tuple[Region, Point]]:
-    return [(r, p) for r in REGIONS for p in r.points]
-
-
 def countries() -> list[str]:
     """ISO3 codes covered by at least one region, in the order they first appear."""
     return list(dict.fromkeys(r.country_iso3 for r in REGIONS))

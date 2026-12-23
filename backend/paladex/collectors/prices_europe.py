@@ -13,6 +13,12 @@
   honey in drums, and in countries where beekeepers sell mostly in jars (Germany, Austria,
   Luxembourg: 12-15 EUR/kg) it is far above any bulk price. The interface says so.
 
+  The table is CLOSED. Eurostat's information note of 11 May 2026 ("the dataset (apri_ap) will be
+  discontinued in 2026", linked from the table's page) replaces it, after Regulation (EU) 2022/2379,
+  with tables on what farmers BUY (fertilisers, feeding stuffs, energy): nothing takes the place of
+  the honey price, and 2024 (published 15 May 2025) is its last year. Hence no expected age; the day
+  the table is taken off the service, what is stored stays and the run says so.
+
   No key. One small request (about 15 kB) holds every country and year, so each run reads it all
   again and `ingest.record` keeps what is unchanged; a revised value becomes a new revision.
 """
@@ -25,6 +31,7 @@ from dataclasses import dataclass
 from dateutil.parser import isoparse
 
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, Variety
+from ..models import PriceObservation
 from ..reference.countries import country_name
 from .base import CollectContext, Collector, CollectorError, year_bounds
 from .eu import JSON_HEADERS, JsonStatError, decode_jsonstat, map_geo
@@ -114,9 +121,8 @@ class EurostatHoneyPricesCollector(Collector):
     reliability = Reliability.OFFICIAL
     category = "prices"
     language = "en"
-    expected_update = "Annuale (i prezzi di un anno arrivano nell'anno successivo); controllato ogni settimana"
-    expected_update_en = "Annual (a year's prices arrive during the following year); checked every week"
-    expected_max_age_days = 500
+    expected_update = "Serie chiusa da Eurostat nel 2026: il 2024 è l'ultimo anno; controllo settimanale"
+    expected_update_en = "Series closed by Eurostat in 2026: 2024 is its last year; weekly check"
     terms_note = ("Source: Eurostat, dataset apri_ap_anouta (selling prices of animal products, absolute prices), "
                   "product 12920000 'Honey - prices per 100 kg'. Reuse under CC BY 4.0 (Commission Decision "
                   "2011/833/EU) with attribution. Annual national averages reported by each country's statistical "
@@ -125,7 +131,13 @@ class EurostatHoneyPricesCollector(Collector):
 
     def collect(self, ctx: CollectContext) -> None:
         doc = ctx.fetch(EUROSTAT_PRICE_URL, params={"format": "JSON", "lang": "en", "prod_ani": EUROSTAT_HONEY_CODE},
-                        headers=JSON_HEADERS, title="Eurostat apri_ap_anouta, honey (prices per 100 kg)")
+                        headers=JSON_HEADERS, title="Eurostat apri_ap_anouta, honey (prices per 100 kg)",
+                        accept_status=(200, 404))
+        if doc.status_code == 404:
+            if not ctx.has_rows(PriceObservation):
+                raise CollectorError(f"Eurostat {EUROSTAT_PRICE_DATASET}: HTTP 404, the closed table is gone from the service")
+            ctx.note(f"Eurostat has taken its closed table {EUROSTAT_PRICE_DATASET} off the service: the stored prices stay")
+            return
         release = parse_eurostat_honey_prices(doc.content)
         if not release.points:
             raise CollectorError(f"Eurostat {EUROSTAT_PRICE_DATASET}: no honey price in the answer")

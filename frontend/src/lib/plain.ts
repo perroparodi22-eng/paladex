@@ -11,6 +11,7 @@
 //   producer                           -> "prezzo pagato all'apicoltore"
 //   market                             -> "negli USA", "nell'UE", "con destinazione Spagna"
 import { fmtPeriod } from './format'
+import type { RawName } from './meta'
 import type { Lang, SourceBrief } from './types'
 
 type Words = Record<Lang, string>
@@ -131,10 +132,10 @@ export function plainWhere(
 }
 
 /** Variety in plain words: an unspecified variety (customs totals, HS 0409) is all honey. */
-export function plainVariety(key: string | null | undefined, lang: Lang, label: (k: string) => string): string | null {
+export function plainVariety(key: string | null | undefined, lang: Lang, label: (k: string, raw?: RawName) => string, raw?: RawName): string | null {
   if (!key) return null
   if (key === 'unspecified') return lang === 'it' ? 'tutto il miele' : 'all honey'
-  return label(key)
+  return label(key, raw)
 }
 
 /** Technical wording inside sentences written by the backend (stored or AI summaries, or answers
@@ -209,6 +210,7 @@ const SHORT_SOURCE: Record<string, Words | string> = {
   br_comexstat: { it: 'Comex Stat (Brasile)', en: 'Comex Stat (Brazil)' },
   br_ibge_honey: { it: 'IBGE (Brasile)', en: 'IBGE (Brazil)' },
   br_mapa_honey: { it: 'MAPA (Brasile)', en: 'MAPA (Brazil)' },
+  bg_mzh_honey: 'MZH (Bulgaria)',
   ca_cid_honey_importers: { it: 'Governo del Canada', en: 'Government of Canada' },
   ca_statcan_honey: 'Statistics Canada',
   cciaa_cuneo_miele: { it: 'Camera di Commercio di Cuneo', en: 'Cuneo Chamber of Commerce' },
@@ -219,10 +221,13 @@ const SHORT_SOURCE: Record<string, Words | string> = {
   ec_honey_market: { it: 'Commissione europea', en: 'European Commission' },
   ec_taxud_weekly: { it: 'Commissione europea', en: 'European Commission' },
   ecb_fx: { it: 'BCE', en: 'ECB' },
+  es_mapa_honey: { it: 'MAPA (Spagna)', en: 'MAPA (Spain)' },
   eu_tariff_xi: { it: 'TARIC (UE)', en: 'TARIC (EU)' },
   eurlex_honey: 'EUR-Lex',
   eurostat_comext: 'Eurostat',
   faostat: 'FAO',
+  gr_elstat_honey: { it: 'ELSTAT (Grecia)', en: 'ELSTAT (Greece)' },
+  hu_ksh_honey: { it: 'KSH (Ungheria)', en: 'KSH (Hungary)' },
   in_dgft_honey: 'DGFT (India)',
   in_eic_honey_establishments: 'EIC (India)',
   ismea_miele: 'ISMEA',
@@ -232,6 +237,7 @@ const SHORT_SOURCE: Record<string, Words | string> = {
   nasa_power_weather: 'NASA',
   onm_informamiele: { it: 'Osservatorio Nazionale Miele', en: 'Italian Honey Observatory' },
   rasff_honey: { it: 'RASFF (UE)', en: 'RASFF (EU)' },
+  th_customs_honey: { it: 'Dogana della Thailandia', en: 'Thai Customs' },
   tr_tuik_honey: { it: 'TÜİK (Turchia)', en: 'TÜİK (Turkey)' },
   ua_honey_exports: { it: "Dogana dell'Ucraina", en: 'Ukraine Customs' },
   uk_hmrc_honey: { it: 'HMRC (Regno Unito)', en: 'HMRC (UK)' },

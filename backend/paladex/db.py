@@ -67,8 +67,12 @@ def session_scope() -> Iterator[Session]:
 
 
 def get_db() -> Iterator[Session]:
-    """FastAPI dependency."""
+    """FastAPI dependency. What a request saves (a correction, a setting) is a person's doing: the
+    pages show it at once, also while an update is running (api/memo.py)."""
+    from .api import memo
+
     session = session_factory()()
+    event.listen(session, "after_commit", lambda _session: memo.look_again())
     try:
         yield session
     finally:
@@ -80,13 +84,17 @@ def init_db(url: str | None = None) -> Engine:
     from . import models_companies  # noqa: F401  (company_records: official company-level lists)
     from . import models_findings  # noqa: F401  (web_findings: non-official figures verified on their page)
     from . import models_corrections  # noqa: F401  (correction_events: corrections made by a person)
+    from .collectors.italy import stored_terms_without_period
     from .reference.seed import seed_reference_data
+    from .services.news import recheck_stored
 
     engine = get_engine(url)
     Base.metadata.create_all(engine)
     migrate_add_missing_columns(engine)
     with session_scope() as s:
         seed_reference_data(s)
+        recheck_stored(s)
+        stored_terms_without_period(s)
     refresh_planner_stats(engine)
     return engine
 

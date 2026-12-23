@@ -6,7 +6,7 @@ import { FreshnessBadge, SourceLine } from '@/components/ui'
 import { useI18n } from '@/i18n'
 import { fmtNumber, fmtPct } from '@/lib/format'
 import type { Lang } from '@/lib/types'
-import type { Names, Provider, SourceUsed, TradeFigures } from './types'
+import type { Names, Provider, SourceUsed } from './types'
 
 /** Categorical colours for one line per source (validated: CVD-safe, ≥3:1 on white). */
 export const SERIES_COLORS = ['#1F7A57', '#B0832A', '#3F6DB0', '#B4532F']
@@ -152,10 +152,4 @@ export function SourcesFooter({ sources, extra }: { sources: SourceUsed[]; extra
 export function Tonnes({ kg, className }: { kg: number | null | undefined; className?: string }) {
   const { lang } = useI18n()
   return <span className={clsx('num', className)}>{fmtT(kg, lang)}<span className="text-muted text-[0.8em] ml-1">t</span></span>
-}
-
-export function figureTitle(f: TradeFigures, lang: Lang): string {
-  const parts: string[] = []
-  if (f.value !== null && f.currency) parts.push(`${fmtNumber(f.value, lang, 0)} ${f.currency}${f.value_basis ? ` ${f.value_basis}` : ''}`)
-  return parts.join(' · ')
 }

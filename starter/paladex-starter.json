@@ -1,19 +1,19 @@
 {
   "format": 1,
-  "sha256": "461a90052fd4ba6e72ef5d8965d8ab144aeb3be15abe0d87ec35efc73ea3dccb",
-  "built_at": "2026-11-06T05:52:54",
-  "data_collected_until": "2026-11-06T05:41:55",
+  "sha256": "6d997106c3cfb7b121b77cbe1412d83d67ce63969693e9e4e6ff4ab7ea4ee6aa",
+  "built_at": "2026-12-23T15:58:50",
+  "data_collected_until": "2026-12-23T15:52:03",
   "counts": {
-    "company_records": 3029,
-    "fx_rates": 221789,
-    "news_articles": 29,
-    "price_observations": 39965,
-    "production_stats": 10407,
-    "regulations": 114,
-    "reports": 27,
-    "tariff_measures": 50,
-    "trade_flows": 123598,
-    "weather_observations": 3120,
-    "web_findings": 72
+    "company_records": 3393,
+    "fx_rates": 222775,
+    "news_articles": 1149,
+    "price_observations": 44328,
+    "production_stats": 10457,
+    "regulations": 118,
+    "reports": 42,
+    "tariff_measures": 55,
+    "trade_flows": 133014,
+    "weather_observations": 3380,
+    "web_findings": 73
   }
 }

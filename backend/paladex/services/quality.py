@@ -55,8 +55,9 @@ from ..models import (
     TradeFlowObservation,
     utcnow,
 )
+from ..pages_first import make_way
 from ..reference.countries import country_name
-from ..reference.varieties import variety_label
+from ..reference.varieties import honey_key, honey_label
 
 log = logging.getLogger(__name__)
 
@@ -296,6 +297,12 @@ def _is_manual(s: Source) -> bool:
 
 
 # --------------------------------------------------------------------- sources
+def _worst(source: Source) -> Severity:
+    """How serious a late or failing source can get: a news site that is quiet or cannot be reached
+    never makes a figure old."""
+    return Severity.WARNING if source.category == "news" else Severity.CRITICAL
+
+
 def check_stale(sources: list[Source], today: date) -> list[Finding]:
     from ..api.common import source_reference_date   # the same reference date as the freshness badges
 
@@ -310,7 +317,7 @@ def check_stale(sources: list[Source], today: date) -> list[Finding]:
         age = (today - ref).days
         if age <= exp * STALE_WARNING_FACTOR:
             continue
-        severity = Severity.CRITICAL if age > exp * STALE_CRITICAL_FACTOR else Severity.WARNING
+        severity = _worst(s) if age > exp * STALE_CRITICAL_FACTOR else Severity.WARNING
         out.append(Finding(
             dedup_key=f"stale:{s.key}",
             issue_type=QualityIssueType.STALE.value,
@@ -357,7 +364,7 @@ def check_collection(session: Session, sources: list[Source]) -> list[Finding]:
         last = runs[0]
         why = explain_error(last.error)
         if streak >= FAILED_CRITICAL_STREAK:
-            severity = Severity.CRITICAL
+            severity = _worst(s)
             first = runs[streak - 1]
             it = (f"«{s.name}»: gli ultimi {streak} aggiornamenti non sono riusciti "
                   f"(dal {_date(first.started_at, 'it')} al {_date(last.started_at, 'it')}). Motivo: {why['it']} "
@@ -437,10 +444,10 @@ def _optional_key_sources() -> set[str]:
 _PRICE_COLS = (
     PriceObservation.id, PriceObservation.source_id, PriceObservation.price_type, PriceObservation.origin_iso3,
     PriceObservation.market_iso3, PriceObservation.market_location, PriceObservation.variety,
-    PriceObservation.color_grade, PriceObservation.organic, PriceObservation.terms, PriceObservation.currency,
-    PriceObservation.frequency, PriceObservation.period_start, PriceObservation.period_end,
-    PriceObservation.period_label, PriceObservation.price_per_kg, PriceObservation.usd_per_kg,
-    PriceObservation.volume_kg,
+    PriceObservation.variety_raw, PriceObservation.color_grade, PriceObservation.organic,
+    PriceObservation.terms, PriceObservation.currency, PriceObservation.frequency, PriceObservation.period_start,
+    PriceObservation.period_end, PriceObservation.period_label, PriceObservation.price_per_kg,
+    PriceObservation.usd_per_kg, PriceObservation.volume_kg,
 )
 
 
@@ -453,8 +460,9 @@ def _load_prices(session: Session, skip_source_ids: set[int]) -> list[Any]:
 
 def _identity(r) -> tuple:
     """Series identity = everything that defines "the same price" except the period."""
+    honey = honey_key(r.variety, r.variety_raw)
     return (r.source_id, r.price_type, r.origin_iso3, r.market_iso3, r.market_location, r.variety,
-            r.color_grade, bool(r.organic), r.terms, r.currency, r.frequency)
+            r.color_grade, bool(r.organic), r.terms, r.currency, r.frequency) + ((honey,) if honey else ())
 
 
 def _identity_hash(ident: tuple) -> str:
@@ -469,7 +477,8 @@ def _price_link(origin: str | None, variety: str | None, price_type: str | None)
 
 
 def _series_label(r, src: Source | None, lang: str) -> str:
-    parts = [_country(r.origin_iso3, lang), variety_label(r.variety, lang).lower() if lang == "it" else variety_label(r.variety, lang)]
+    honey = honey_label(r.variety, r.variety_raw, lang)
+    parts = [_country(r.origin_iso3, lang), honey.lower() if lang == "it" else honey]
     if r.color_grade:
         parts.append(_color(r.color_grade, lang))
     if r.organic:
@@ -557,9 +566,10 @@ def check_outliers(rows: list[Any], src_by_id: dict[int, Source]) -> list[Findin
     return out
 
 
-def _group_label(origin: str | None, variety: str, color: str | None, organic: bool, pt: str, market: str | None,
-                 lang: str) -> str:
-    parts = [_country(origin, lang), variety_label(variety, lang).lower() if lang == "it" else variety_label(variety, lang)]
+def _group_label(origin: str | None, variety: str, variety_raw: str | None, color: str | None, organic: bool, pt: str,
+                 market: str | None, lang: str) -> str:
+    honey = honey_label(variety, variety_raw, lang)
+    parts = [_country(origin, lang), honey.lower() if lang == "it" else honey]
     if color:
         parts.append(_color(color, lang))
     if organic:
@@ -581,9 +591,10 @@ def check_discrepancies(rows: list[Any], src_by_id: dict[int, Source]) -> list[F
         if r.price_type in UNIT_VALUE_TYPES and r.volume_kg is not None and r.volume_kg < BULK_MIN_KG:
             continue
         # colour grade and organic are part of "the same thing": white vs amber honey are different products;
-        # so is the tariff line: an HTS-10 line (retail-packed honey) is never compared with the HS 0409 total
+        # so is the tariff line: an HTS-10 line (retail-packed honey) is never compared with the HS 0409 total;
+        # so are two honeys of different names under "other" (rhododendron against Siena's "selezionati")
         key = (r.origin_iso3, r.variety, r.color_grade, r.price_type, r.market_iso3, bool(r.organic), r.period_start,
-               r.period_end, customs_line(r.terms))
+               r.period_end, customs_line(r.terms), honey_key(r.variety, r.variety_raw))
         groups[key][r.source_id].append(r)
     out: list[Finding] = []
     for key, per_source in groups.items():
@@ -613,17 +624,17 @@ def check_discrepancies(rows: list[Any], src_by_id: dict[int, Source]) -> list[F
         diff = (hi - lo) / lo
         if diff <= DISCREPANCY_REL_DIFF:
             continue
-        origin, variety, color, pt, market, organic, p_start, p_end, line = key
+        origin, variety, color, pt, market, organic, p_start, p_end, line, honey = key
         sample = per_source[lo_sid][0]
         ordered = sorted(values.items(), key=lambda kv: kv[1])
         listing = {lang: "; ".join(f"{src_by_id[sid].name if sid in src_by_id else sid} {_num(v, lang)} {unit}"
                                    for sid, v in ordered) for lang in ("it", "en")}
-        what = {lang: _group_label(origin, variety, color, organic, pt, market, lang) + (f", HTS {line}" if line else "")
-                for lang in ("it", "en")}
+        what = {lang: _group_label(origin, variety, sample.variety_raw, color, organic, pt, market, lang)
+                + (f", HTS {line}" if line else "") for lang in ("it", "en")}
         period = _period(sample.period_label, "it"), _period(sample.period_label, "en")
         out.append(Finding(
             dedup_key=(f"discrepancy:{pt}:{origin}:{variety}:{color or '-'}:{market or '-'}:{int(organic)}:{p_start}:{p_end}"
-                       + (f":{line}" if line else "")),
+                       + (f":{line}" if line else "") + (f":{honey}" if honey else "")),
             issue_type=QualityIssueType.DISCREPANCY.value,
             severity=Severity.WARNING.value,
             source_id=None,
@@ -844,11 +855,17 @@ def run_checks(session: Session, today: date | None = None, now: datetime | None
         findings += check_stale(sources, today)
         findings += check_collection(session, sources)
         findings += check_missing_keys(sources)
+        make_way()
         prices = _load_prices(session, skip_ids)
+        make_way()
         findings += check_outliers(prices, src_by_id)
+        make_way()
         findings += check_discrepancies(prices, src_by_id)
+        make_way()
         findings += check_missing_months(prices, src_by_id, today)
+        make_way()
         findings += check_trade(session, src_by_id, skip_ids)
+        make_way()
         stats = _upsert(session, findings, now)
         setting = session.get(AppSetting, LAST_RUN_SETTING)
         if setting is None:

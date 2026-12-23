@@ -30,6 +30,13 @@ export function rowIsOld(r: Pick<LatestRow, 'latest' | 'freq' | 'freshness'>, to
   return r.freshness?.status === 'stale' || isOldPeriod(r.latest?.period_end, r.freq, today)
 }
 
+/** The table of Europe keeps a country's newest figure for five years, with its year in sight and
+ * marked as not recent after two: for most countries 2024 is the last one, because Eurostat closed
+ * its table in 2026. What is older still (Czechia 2017) is named below the table. */
+export function rowIsPast(r: Pick<LatestRow, 'latest'>, today: string): boolean {
+  return Number(today.slice(0, 4)) - Number(r.latest?.period_end?.slice(0, 4) ?? 0) > 5
+}
+
 /** Packaging preference for wholesale lists: drums first, then lists that do not say, then buckets. */
 function termsRank(terms: string | null): number {
   const s = (terms ?? '').toLowerCase()
@@ -68,20 +75,20 @@ function cmp(a: (number | string)[], b: (number | string)[]): number {
 }
 
 export interface PickedPrices {
-  /** one current row per main origin, in MAIN_ORIGINS order, at most MAX_ROWS */
+  /** one row per origin, in the order of `origins`, at most `max` */
   rows: LatestRow[]
-  /** main origins whose newest figure for this type is old: named with its period only */
+  /** origins whose newest figure for this type is too old for a row: named with its period only */
   old: LatestRow[]
 }
 
-export function pickPriceRows(all: LatestRow[], today: string, origins = MAIN_ORIGINS, max = MAX_ROWS): PickedPrices {
+export function pickPriceRows(all: LatestRow[], today: string, origins = MAIN_ORIGINS, max = MAX_ROWS, tooOld = rowIsOld): PickedPrices {
   const rows: LatestRow[] = []
   const old: LatestRow[] = []
   for (const iso3 of origins) {
     const cands = all.filter((r) => r.origin_iso3 === iso3)
     if (!cands.length) continue
     const best = [...cands].sort((a, b) => cmp(sortKey(a, today), sortKey(b, today)))[0]
-    if (rowIsOld(best, today)) old.push(best)
+    if (tooOld(best, today)) old.push(best)
     else if (rows.length < max) rows.push(best)
   }
   return { rows, old }

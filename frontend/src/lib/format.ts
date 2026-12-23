@@ -106,8 +106,3 @@ export function fmtProdUnit(unit: string | null | undefined, lang: Lang): string
   if (thousands) return lang === 'it' ? `migliaia di ${thousands[1]}` : `thousand ${thousands[1]}`
   return unit
 }
-
-export function pctChange(curr: number | null | undefined, prev: number | null | undefined): number | null {
-  if (curr === null || curr === undefined || prev === null || prev === undefined || prev === 0) return null
-  return ((curr - prev) / prev) * 100
-}

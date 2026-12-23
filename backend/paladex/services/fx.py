@@ -28,6 +28,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..models import FxRate, PriceObservation, TradeFlowObservation
+from ..pages_first import step_by_step
 
 MAX_LOOKBACK_DAYS = 14
 # Frequencies whose values are period averages / totals: converted at the period-average rate.
@@ -117,11 +118,6 @@ def period_cross_rate(session: Session, from_ccy: str, to_ccy: str, start: date,
         return None
     crosses = [(b[d] if b is not None else 1.0) / (a[d] if a is not None else 1.0) for d in days]
     return sum(crosses) / len(crosses), len(days)
-
-
-def period_rate_per_eur(session: Session, currency: str, start: date, end: date) -> tuple[float, int] | None:
-    """Mean ECB rate (units of `currency` per EUR) over [start, end] and the number of days used."""
-    return period_cross_rate(session, "EUR", currency, start, end)
 
 
 # ---------------------------------------------------------------------------
@@ -222,7 +218,7 @@ def _rows(session: Session, model, condition, chunk: int = 500):
     cover every trade row (Comext alone: ~100k), which must not all sit in memory at once."""
     ids = session.scalars(select(model.id).where(condition).order_by(model.id)).all()
     for i in range(0, len(ids), chunk):
-        yield from session.scalars(select(model).where(model.id.in_(ids[i:i + chunk]))).all()
+        yield from step_by_step(session.scalars(select(model).where(model.id.in_(ids[i:i + chunk]))).all())
         session.flush()   # converted rows become clean, so the session no longer pins them
 
 

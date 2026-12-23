@@ -57,7 +57,6 @@ const it = {
   'layer.ch99': 'Dazio aggiuntivo, voce {code}',
   'layer.program': 'Programma {codes}',
   'duty.free': 'Esente',
-  'duty.additional': 'in aggiunta',
 
   // quotas
   'quota.order': 'N. d\'ordine {n}',
@@ -67,11 +66,17 @@ const it = {
   'quota.noFigures': 'Volume e saldo non pubblicati per il periodo in corso',
   'quota.period': 'Periodo {from} – {to}',
   'quota.lastAllocation': 'Ultima assegnazione {date}',
+  'quota.next': 'Prossimo contingente dal {from}: {volume}',
+  'quota.nextUntil': 'Prossimo contingente, {from} – {to}: {volume}',
+  'quota.new': 'Nuovo contingente dal {from}: {volume}',
+  'quota.newUntil': 'Nuovo contingente, {from} – {to}: {volume}',
+  'quota.nextDuty': ', dazio {duty}',
   'quota.shared': 'Contingente condiviso da più paesi',
   'quota.status.open': 'Aperto',
   'quota.status.critical': 'Critico',
   'quota.status.exhausted': 'Esaurito',
   'quota.status.blocked': 'Bloccato',
+  'quota.status.ended': 'Periodo concluso',
   'quota.inQuota': 'entro il contingente',
 
   // US anti-dumping
@@ -82,7 +87,6 @@ const it = {
   'ad.ratesNoteLong': 'Le aliquote antidumping USA cambiano per esportatore e a ogni riesame: Paladex mostra il caso e i documenti ufficiali, non le aliquote.',
   'ad.latestDoc': 'Ultimo documento: {title}',
   'ad.docs': '{n} documenti nel Federal Register',
-  'ad.docs1': '1 documento nel Federal Register',
   'ad.noDocs': 'Nessun documento raccolto finora',
   'ad.search': 'Cerca nel Federal Register',
 
@@ -155,23 +159,6 @@ const it = {
   'docs.sourceChecked': 'consultata {ago}',
 
   // jurisdictions and document types
-  'j.EU': 'UE',
-  'j.US': 'USA',
-  'j.IT': 'Italia',
-  'type.antidumping': 'Antidumping',
-  'type.tariff': 'Dazi (atto presidenziale)',
-  'type.rule': 'Norma definitiva',
-  'type.proposed_rule': 'Proposta di norma',
-  'type.notice': 'Avviso',
-  'type.regulation': 'Regolamento',
-  'type.directive': 'Direttiva',
-  'type.decision': 'Decisione',
-  'type.recommendation': 'Raccomandazione',
-  'type.act': 'Atto',
-  'type.agreement': 'Accordo',
-  'type.proposal': 'Proposta della Commissione',
-  'type.food_safety_notification': 'Allerta alimentare RASFF',
-  'type.import_alert': 'Allerta all\'importazione',
 }
 
 const en: typeof it = {
@@ -230,7 +217,6 @@ const en: typeof it = {
   'layer.ch99': 'Additional duty, heading {code}',
   'layer.program': 'Programme {codes}',
   'duty.free': 'Free',
-  'duty.additional': 'additional',
 
   'quota.order': 'Order no. {n}',
   'quota.used': '{pct} used',
@@ -239,11 +225,17 @@ const en: typeof it = {
   'quota.noFigures': 'Volume and balance not published for the current period',
   'quota.period': 'Period {from} – {to}',
   'quota.lastAllocation': 'Last allocation {date}',
+  'quota.next': 'Next quota from {from}: {volume}',
+  'quota.nextUntil': 'Next quota, {from} – {to}: {volume}',
+  'quota.new': 'New quota from {from}: {volume}',
+  'quota.newUntil': 'New quota, {from} – {to}: {volume}',
+  'quota.nextDuty': ', duty {duty}',
   'quota.shared': 'Quota shared by several countries',
   'quota.status.open': 'Open',
   'quota.status.critical': 'Critical',
   'quota.status.exhausted': 'Exhausted',
   'quota.status.blocked': 'Blocked',
+  'quota.status.ended': 'Period over',
   'quota.inQuota': 'within the quota',
 
   'ad.title': 'US anti-dumping',
@@ -253,7 +245,6 @@ const en: typeof it = {
   'ad.ratesNoteLong': 'US anti-dumping rates differ by exporter and change at every review: Paladex shows the case and the official documents, not the rates.',
   'ad.latestDoc': 'Latest document: {title}',
   'ad.docs': '{n} documents in the Federal Register',
-  'ad.docs1': '1 document in the Federal Register',
   'ad.noDocs': 'No document collected so far',
   'ad.search': 'Search the Federal Register',
 
@@ -320,23 +311,6 @@ const en: typeof it = {
   'docs.sourceNever': 'never consulted',
   'docs.sourceChecked': 'consulted {ago}',
 
-  'j.EU': 'EU',
-  'j.US': 'US',
-  'j.IT': 'Italy',
-  'type.antidumping': 'Anti-dumping',
-  'type.tariff': 'Tariffs (presidential document)',
-  'type.rule': 'Final rule',
-  'type.proposed_rule': 'Proposed rule',
-  'type.notice': 'Notice',
-  'type.regulation': 'Regulation',
-  'type.directive': 'Directive',
-  'type.decision': 'Decision',
-  'type.recommendation': 'Recommendation',
-  'type.act': 'Act',
-  'type.agreement': 'Agreement',
-  'type.proposal': 'Commission proposal',
-  'type.food_safety_notification': 'RASFF food alert',
-  'type.import_alert': 'Import alert',
 }
 
 export default { it, en }

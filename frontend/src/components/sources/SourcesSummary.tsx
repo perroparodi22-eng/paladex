@@ -88,7 +88,8 @@ export function SourcesSummary({ summary, sources, collect, onUpdateAll, startin
       {running && collect?.started_at && (
         <div className="flex items-center gap-2 px-6 py-2.5 border-t border-line-soft bg-forest-50 text-forest-800 text-[0.92rem]">
           <Loader2 size={16} className="animate-spin" />
-          {t('sources.sum.updatingSince', { t: fmtAgo(collect.started_at, lang) })}
+          {t(collect.total > 1 ? 'sources.sum.updatingProgress' : 'sources.sum.updatingSince',
+            { t: fmtAgo(collect.started_at, lang), done: collect.done, total: collect.total })}
         </div>
       )}
     </section>

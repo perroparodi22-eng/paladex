@@ -78,6 +78,9 @@ from ..models import (
     TradeFlowObservation,
     utcnow,
 )
+from ..pages_first import step_by_step
+from ..reference.documents import doc_type_name, issuer_name
+from ..reference.varieties import honey_label, variety_label
 
 log = logging.getLogger(__name__)
 
@@ -281,19 +284,6 @@ COLOR_LABELS = {
     "light amber": ("ambra chiaro", "light amber"), "amber": ("ambra", "amber"),
     "dark amber": ("ambra scuro", "dark amber"), "dark": ("scuro", "dark"),
 }
-DOC_TYPE_LABELS = {
-    "regulation": ("regolamento", "regulation"), "directive": ("direttiva", "directive"),
-    "decision": ("decisione", "decision"), "proposal": ("proposta della Commissione", "Commission proposal"),
-    "antidumping": ("antidumping", "anti-dumping"), "tariff": ("dazi (atto presidenziale)", "tariffs (presidential document)"),
-    "rule": ("norma definitiva", "final rule"), "proposed_rule": ("proposta di norma", "proposed rule"),
-    "notice": ("avviso", "notice"), "food_safety_notification": ("allerta alimentare RASFF", "RASFF food alert"),
-    "import_alert": ("allerta all'importazione", "import alert"), "agreement": ("accordo", "agreement"),
-    "residue_alert": ("allerta residui", "residue alert"), "export_rule": ("regola per l'esportazione", "export rule"),
-    "price_floor": ("prezzo minimo all'esportazione", "minimum export price"),
-    "recommendation": ("raccomandazione", "recommendation"), "act": ("atto", "act"),
-}
-JURISDICTION_LABELS = {"EU": ("UE", "EU"), "US": ("USA", "US"), "IT": ("Italia", "Italy"), "AR": ("Argentina", "Argentina"),
-                       "BR": ("Brasile", "Brazil"), "IN": ("India", "India"), "CN": ("Cina", "China")}
 MEASURE_LABELS = {
     "mfn": ("dazio di base (paesi terzi)", "third-country duty"), "preference": ("dazio preferenziale", "preferential duty"),
     "trq_in": ("contingente tariffario", "tariff quota"), "trq_out": ("dazio fuori contingente", "out-of-quota duty"),
@@ -374,9 +364,7 @@ def _country(iso3: str | None, lang: str) -> str:
 
 
 def _variety(key: str | None, lang: str) -> str:
-    from ..reference.varieties import LABELS
-
-    return LABELS.get(key or "", {}).get(lang, key or "—")
+    return variety_label(key or "—", lang)
 
 
 def _price_type(key: str | None, lang: str) -> str:
@@ -527,8 +515,8 @@ def describe(session: Session, alert_type: str, params: dict, lang: str) -> str:
         return (f"Avvisa per ogni nuova notizia che {joined}. I duplicati della stessa notizia non contano."
                 if it else f"Alerts on every new article that {joined}. Copies of the same story do not count.")
     if alert_type == AlertType.REGULATION.value:
-        jur = [_li(JURISDICTION_LABELS.get(j), lang, j) for j in (p.get("jurisdictions") or [])]
-        types = [_li(DOC_TYPE_LABELS.get(t), lang, t) for t in (p.get("doc_types") or [])]
+        jur = [issuer_name(j, lang) for j in (p.get("jurisdictions") or [])]
+        types = [doc_type_name(t, lang) for t in (p.get("doc_types") or [])]
         where = _list_text(jur, lang) if jur else ("tutte le giurisdizioni" if it else "every jurisdiction")
         what = _list_text(types, lang) if types else ("tutti i tipi" if it else "every type")
         cty = ""
@@ -645,7 +633,7 @@ def _series_label(s: dict, lang: str) -> str:
         where += f" → {_area(s['market_iso3'], lang)}"
     parts = [where]
     if s.get("variety") and s["variety"] != "unspecified":
-        parts.append(_variety(s["variety"], lang))
+        parts.append(honey_label(s["variety"], next(iter(s.get("variety_raw") or ()), None), lang))
     col = _color(s.get("color_grade"), lang)
     if col:
         parts.append(col)
@@ -994,8 +982,8 @@ def eval_regulation(session: Session, p: dict, watch: Watch | None, today: date)
             continue        # an archive backfill (e.g. a newly added source), not a new document
         out.total_matches += 1
         src = srcs.get(r.source_id)
-        jl = {lg: _li(JURISDICTION_LABELS.get(r.jurisdiction), lg, r.jurisdiction) for lg in ("it", "en")}
-        tl = {lg: _li(DOC_TYPE_LABELS.get(r.doc_type), lg, r.doc_type) for lg in ("it", "en")}
+        jl = {lg: issuer_name(r.jurisdiction, lg) for lg in ("it", "en")}
+        tl = {lg: doc_type_name(r.doc_type, lg) for lg in ("it", "en")}
 
         def body(lg: str, r=r, src=src, jl=jl, tl=tl) -> str:
             ctys = ", ".join(_country(c, lg) for c in (r.countries or [])) or "—"
@@ -1046,7 +1034,7 @@ def eval_regulation(session: Session, p: dict, watch: Watch | None, today: date)
             src = srcs.get(m.source_id)
             origin = {lg: (("tutte le origini" if lg == "it" else "every origin") if m.origin_iso3 in GENERAL_ORIGINS
                            else _country(m.origin_iso3, lg)) for lg in ("it", "en")}
-            jl = {lg: _li(JURISDICTION_LABELS.get(m.jurisdiction), lg, m.jurisdiction) for lg in ("it", "en")}
+            jl = {lg: issuer_name(m.jurisdiction, lg) for lg in ("it", "en")}
             exhausted = m.quota_status == "exhausted" and (old is None or old.quota_status != "exhausted")
 
             def title(lg: str, m=m, old=old, origin=origin, jl=jl, exhausted=exhausted) -> str:
@@ -1283,7 +1271,7 @@ def evaluate_all(session: Session, today: date | None = None) -> dict:
     rules = session.scalars(select(AlertRule).where(AlertRule.enabled.is_(True)).order_by(AlertRule.id)).all()
     new = 0
     failed: list[int] = []
-    for rule in rules:
+    for rule in step_by_step(rules):
         # evaluate_rule only reads until its drafts are complete, then adds rows: an error while
         # reading leaves nothing half-written for this rule.
         try:

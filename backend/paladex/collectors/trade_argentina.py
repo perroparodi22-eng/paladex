@@ -123,19 +123,15 @@ from typing import Any
 from dateutil.parser import isoparse
 
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, TradeFlow, Variety
-from ..models import PriceObservation, utcnow
+from ..models import PriceObservation, TradeFlowObservation, utcnow
 from ..reference.countries import AGGREGATES, country_name, lookup_iso3
 from .base import CollectContext, Collector, CollectorError, FetchResult, month_bounds
 from .trade_official import (
     MIN_UNIT_VALUE_WEIGHT_KG,
-    _has_rows,
     _load_json,
-    _load_state,
     _norm_name,
     _num,
     _retire_absent,
-    _save_state,
-    _warn_once,
     resolve_country_name,
 )
 
@@ -433,7 +429,7 @@ class ArIndecExportsCollector(Collector):
     schedule = {"trigger": "cron", "day": "14-28", "day_of_week": "mon-fri", "hour": 21, "minute": 35}
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         static = ctx.fetch(INDEC_STATIC_URL, headers=JSON_HEADERS, title="INDEC comex staticData (release dates)")
         release = parse_static_data(static.content)
         years = self._years_to_pull(ctx, state, release)
@@ -445,7 +441,7 @@ class ArIndecExportsCollector(Collector):
                     "status": indec_data_status(year, release.last_year).value, "parser": PARSER_VERSION}
                 if year == release.last_year:
                     state["latest_month"] = release.latest_label
-            _save_state(ctx, state)
+            ctx.save_state(state)
             ctx.checkpoint()
         state.update({"release": release.signature, "last_year": release.last_year,
                       "checked_at": utcnow().isoformat(timespec="seconds")})
@@ -453,7 +449,7 @@ class ArIndecExportsCollector(Collector):
             state["pulled_at"] = utcnow().isoformat(timespec="seconds")
         else:
             log.info("[%s] INDEC release %s unchanged; nothing to pull", self.key, release.signature)
-        _save_state(ctx, state)
+        ctx.save_state(state)
 
     # ------------------------------------------------------------------ plan
     @staticmethod
@@ -462,7 +458,7 @@ class ArIndecExportsCollector(Collector):
         new newest month, a change of status (a new data year), a parser change, or an earlier pull
         that did not complete."""
         window = list(range(release.last_year - BACKFILL_YEARS, release.last_year + 1))
-        if ctx.force or not _has_rows(ctx):
+        if ctx.force or not ctx.has_rows(TradeFlowObservation):
             return sorted(window, reverse=True)
         done = state.get("years") or {}
         todo = []
@@ -487,9 +483,9 @@ class ArIndecExportsCollector(Collector):
         published_raw = release.updates_raw.get(year, "")
         published = release.updates.get(year)
         if published is None:
-            _warn_once(ctx, state, f"no_update_date:{year}",
-                       f"INDEC gives no readable update date for {year} ({published_raw!r}): rows of {year} are "
-                       "stored without publication date")
+            ctx.warn_once(state, f"no_update_date:{year}",
+                          f"INDEC gives no readable update date for {year} ({published_raw!r}): rows of {year} are "
+                          "stored without publication date")
         by_dest = self._fetch(ctx, year, QUERY_BY_DESTINATION)
         total = self._fetch(ctx, year, QUERY_TOTAL)
         rec = (state.get("years") or {}).get(str(year)) or {}
@@ -599,14 +595,14 @@ class ArIndecExportsCollector(Collector):
     def _report_unmapped(self, ctx: CollectContext, state: dict, r: IndecRow, how: str) -> None:
         label = f"{r.name or '?'} ({r.iso2 or '?'}, INDEC {r.country_id or '?'})"
         if how == "aggregate":
-            _warn_once(ctx, state, f"aggregate:{r.country_id}:{r.iso2}",
-                       f"INDEC destination {label} is a territory or grouping, not a country: kept only in the total")
+            ctx.warn_once(state, f"aggregate:{r.country_id}:{r.iso2}",
+                          f"INDEC destination {label} is a territory or grouping, not a country: kept only in the total")
             return
         state.setdefault("unknown_partners", {})[str(r.country_id)] = {"iso2": r.iso2, "name": r.name, "how": how}
         why = "its published name points to another country" if how == "conflict" else "it has no ISO3 mapping"
-        _warn_once(ctx, state, f"partner:{r.country_id}:{r.iso2}:{how}",
-                   f"INDEC destination {label}: {why}; its rows stay in the total only until trade_argentina "
-                   "is checked")
+        ctx.warn_once(state, f"partner:{r.country_id}:{r.iso2}:{how}",
+                      f"INDEC destination {label}: {why}; its rows stay in the total only until trade_argentina "
+                      "is checked")
 
     def _common(self, y: _Year, label: str) -> dict:
         p_start, p_end = month_bounds(y.year, int(label[5:]))

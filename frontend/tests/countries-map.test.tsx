@@ -11,6 +11,7 @@ import {
   BREAKS, classIndex, colorFor, fixedClasses, isOld, NO_DATA, OLD_FILL, RAMP,
 } from '@/components/countries/choropleth'
 import { fillFor, MapBasis, MapLegend, summarize } from '@/components/countries/MapLegend'
+import { COUNTRY_SHAPES } from '@/components/countries/shapes'
 import type { CountryListItem, MapMetric } from '@/components/countries/types'
 import { render, text } from './helpers'
 
@@ -124,4 +125,13 @@ test('under the map: the year basis and the mix of sources', () => {
   const en = text(render(<MapBasis summary={summarize(items, 'exports', 'en')} />, { lang: 'en' }))
   assert.match(en, /Year of the figure: 2025 \(2 countries\) · 2024 \(1 country\) · hatched: 1 country with 2013 data/)
   assert.match(en, /Sources: UN Comtrade \(3\) · FAOSTAT \(1\)/)
+})
+
+test('the map shapes: Kosovo has the number of our list, Antarctica is left out', () => {
+  const byName = new Map(COUNTRY_SHAPES.features.map((f) => [f.properties.name, f.id]))
+  assert.equal(byName.get('Kosovo'), '412')
+  assert.equal(byName.get('Serbia'), '688')
+  assert.equal(byName.has('Antarctica'), false)
+  assert.equal(new Set(COUNTRY_SHAPES.features.map((f) => f.id).filter(Boolean)).size,
+    COUNTRY_SHAPES.features.filter((f) => f.id).length, 'no two shapes share a number')
 })

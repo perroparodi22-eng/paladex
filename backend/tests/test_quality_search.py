@@ -42,13 +42,13 @@ def make_source(db, key: str, **kw) -> Source:
 
 def add_price(db, src: Source, ym: tuple[int, int], value: float, *, origin="ARG", variety="polyflora",
               price_type=PriceType.WHOLESALE_BULK.value, market="USA", currency="USD", usd: float | None = None,
-              is_demo=False, color=None, freq="M"):
+              is_demo=False, color=None, freq="M", raw: str | None = None):
     start, end = month_bounds(*ym)
     label = f"{ym[0]}-{ym[1]:02d}"
     return ingest.record(
         db, PriceObservation, source_id=src.id, is_demo=is_demo,
-        series_key=f"{price_type}|{origin}|{variety}|{market}|{color}|{label}",
-        price_type=price_type, origin_iso3=origin, market_iso3=market, variety=variety, color_grade=color,
+        series_key=f"{price_type}|{origin}|{raw or variety}|{market}|{color}|{label}",
+        price_type=price_type, origin_iso3=origin, market_iso3=market, variety=variety, variety_raw=raw, color_grade=color,
         price_value=value, currency=currency, unit="kg", price_per_kg=value,
         usd_per_kg=usd if usd is not None else (value if currency == "USD" else None),
         period_start=start, period_end=end, period_label=label, frequency=freq, published_at=end,
@@ -138,6 +138,20 @@ def test_old_data_without_publication_date_never_looks_current(db):
     found = issues(db, "stale:")
     assert set(found) == {"stale:t_ismea"}
     assert "28 giu 2026" not in found["stale:t_ismea"].message_it and "22 giu 2026" in found["stale:t_ismea"].message_it
+
+
+def test_a_news_site_is_never_a_serious_problem(db):
+    """23 Dec 2026: the first page reported "1 serious check" because GDELT had been refusing us: a news
+    site that is quiet or unreachable makes no figure old."""
+    gdelt = make_source(db, "t_gdelt", category="news", expected_max_age_days=3, latest_published_at=TODAY - timedelta(days=50))
+    customs = make_source(db, "t_customs", category="trade", expected_max_age_days=3, latest_published_at=TODAY - timedelta(days=50))
+    for src in (gdelt, customs):
+        for hours in (30, 20, 10):
+            add_run(db, src, RunStatus.FAILED, hours, error="HTTP 403 for https://example.org/")
+    run(db)
+    assert {k: i.severity for k, i in (issues(db, "stale:") | issues(db, "collect:")).items()} == {
+        "stale:t_gdelt": "warning", "collect:t_gdelt": "warning",
+        "stale:t_customs": "critical", "collect:t_customs": "critical"}
 
 
 # --------------------------------------------------------------- (b) collection failed
@@ -262,6 +276,25 @@ def test_discrepancy_between_sources(db):
     assert "Listino A 2,80 USD/kg" in d.message_it and "Listino B 3,40 USD/kg" in d.message_it
     assert "Listino B 3.40 USD/kg" in d.message_en
     assert d.details["period"] == "2026-09"
+
+
+def test_two_honeys_of_the_kind_other_are_never_compared(db):
+    """23 Dec 2026: 12 "sources disagree" put Siena's 'Miele (selezionati)' against Cuneo's rhododendron: both
+    are of the kind "other", which does not say which honey it is."""
+    siena = make_source(db, "siena", name="Siena")
+    cuneo = make_source(db, "cuneo", name="Cuneo")
+    for src, raw, value in ((siena, "Miele (selezionati)", 8.25), (cuneo, "Rododendro", 6.0)):
+        for i in range(1, 9):
+            add_price(db, src, months_back(i), value, variety="other", raw=raw, market="ITA")
+    # Cuneo lists a second honey of the kind: its price is no outlier of the first
+    add_price(db, cuneo, months_back(1), 14.0, variety="other", raw="Millefiori di Alta Montagna", market="ITA")
+    run(db)
+    assert issues(db, "discrepancy:") == {} and issues(db, "outlier:") == {}
+    # the same honey in both lists is compared, and called by its name
+    add_price(db, siena, months_back(2), 9.0, variety="other", raw="Miele - Rododendro", market="ITA")
+    run(db, now=NOW + timedelta(minutes=5))
+    (key, d), = issues(db, "discrepancy:").items()
+    assert key.endswith(":rododendro") and "rododendro" in d.message_it and "Rododendro" in d.message_en
 
 
 def _unit_value(db, src: Source, value: float, volume_kg: float, terms: str, ym=(2025, 5), origin="ARG"):
@@ -599,6 +632,10 @@ def test_search_cross_language_and_combined(api, search_setup):
     titles = [n["title"] for n in _group(body, "news")["items"]]
     assert titles == ["Hungary acacia harvest down 40% after frost"]   # "ungheria" matched "Hungary"
     assert _group(body, "news")["items"][0]["summary_is_ai"] is True
+
+    adjective = api.get("/api/search", params={"q": "miele ungherese acacia"}).json()          # found nothing until Dec 2026
+    assert [c["iso3"] for c in _group(adjective, "countries")["items"]] == ["HUN"]
+    assert [n["title"] for n in _group(adjective, "news")["items"]] == titles
 
     castagno = api.get("/api/search", params={"q": "castagno"}).json()
     assert [v["key"] for v in _group(castagno, "varieties")["items"]] == ["chestnut"]

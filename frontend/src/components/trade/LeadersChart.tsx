@@ -1,7 +1,7 @@
 // Horizontal bar chart: the top N countries of one flow for the selected year and metric.
 import { useMemo } from 'react'
 import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { DemoBadge, Panel, Segmented } from '@/components/ui'
+import { DemoBadge, Loading, Panel, Segmented } from '@/components/ui'
 import { useI18n } from '@/i18n'
 import { fmtNumber } from '@/lib/format'
 import { useLabels } from '@/lib/meta'
@@ -12,8 +12,9 @@ const TOP = 10
 
 interface Datum { name: string; v: number; row: LeaderRow }
 
-export function LeadersChart({ flow, onFlow, data, metric, year }: {
-  flow: TradeFlow; onFlow: (f: TradeFlow) => void; data: LeadersResponse | undefined; metric: TradeMetric; year: number | null
+export function LeadersChart({ flow, onFlow, data, isLoading, metric, year }: {
+  flow: TradeFlow; onFlow: (f: TradeFlow) => void; data: LeadersResponse | undefined; isLoading: boolean
+  metric: TradeMetric; year: number | null
 }) {
   const { t, lang } = useI18n()
   const { country } = useLabels()
@@ -44,7 +45,7 @@ export function LeadersChart({ flow, onFlow, data, metric, year }: {
         </>
       }
     >
-      {rows.length === 0 ? (
+      {isLoading ? <Loading /> : rows.length === 0 ? (
         <div className="h-[200px] flex items-center justify-center text-muted border border-dashed border-line rounded-sm text-[0.95rem]">
           {t('ui.noData')}
         </div>

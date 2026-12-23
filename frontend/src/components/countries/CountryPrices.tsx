@@ -11,7 +11,7 @@ import { isOldPeriod } from '@/components/simple/bits'
 import { SourceChip } from '@/components/simple/SourceChip'
 import { useI18n } from '@/i18n'
 import { fmtNumber, fmtPeriod } from '@/lib/format'
-import { useLabels } from '@/lib/meta'
+import { honeyKey, useLabels } from '@/lib/meta'
 import { perKg, PLAIN_PRICE_TYPE_HINT, PLAIN_PRICE_TYPE_TITLE, plainPriceLabel, plainVariety, plainWhere } from '@/lib/plain'
 import { countryName } from './parts'
 import type { CountryProfile, PriceRow } from './types'
@@ -41,7 +41,7 @@ export function pickCountryPrices(rows: PriceRow[], today: string): PriceRow[] {
   const seen = new Set<string>()
   const list = rows.filter((r) => {
     if (r.source?.key === 'faostat' && r.price_type === 'producer' && eurostat.some((y) => y >= (r.period_label ?? ''))) return false
-    const k = `${r.market_iso3}|${r.variety}|${r.color_grade}|${r.organic}`
+    const k = `${r.market_iso3}|${honeyKey(r.variety, r.variety_raw)}|${r.color_grade}|${r.organic}`
     if (seen.has(k)) return false
     seen.add(k)
     return true
@@ -61,7 +61,7 @@ function Row({ r, p }: { r: PriceRow; p: CountryProfile }) {
   const eur = r.eur_per_kg ?? (r.currency === 'EUR' ? r.price_per_kg : null)
   const value = eur ?? r.price_per_kg
   const cur = eur !== null ? 'EUR' : r.currency
-  const v = plainVariety(r.variety, lang, variety)
+  const v = plainVariety(r.variety, lang, variety, r.variety_raw)
   const color = r.color_grade ? colorLabel(r.color_grade, t) : null
   const what = [v, color].filter(Boolean).join(', ')
   const where = plainWhere({ price_type: r.price_type, market_iso3: r.market_iso3, origin_iso3: iso3, terms: r.terms }, lang, country)
@@ -70,7 +70,7 @@ function Row({ r, p }: { r: PriceRow; p: CountryProfile }) {
   const figure = priceFigure(r,
     `${countryName(p.country, lang)} · ${plainPriceLabel({ price_type: r.price_type, market_iso3: r.market_iso3, origin_iso3: iso3, terms: r.terms }, lang, country)}${what ? ` · ${what}` : ''} · ${period}`,
     iso3, { value, unit: 'kg', currency: cur })
-  const technical = [priceType(r.price_type), variety(r.variety), color, r.terms,
+  const technical = [priceType(r.price_type), variety(r.variety, r.variety_raw), color, r.terms,
     `${fmtNumber(r.price_value, lang, 2)} ${r.currency}/${r.unit}`].filter(Boolean).join(' · ')
   return (
     <li className="border-b border-line-soft py-3 last:border-0" data-country-price={r.row_id ?? ''}>

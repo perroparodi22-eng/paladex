@@ -24,17 +24,18 @@ function FieldSelect({ label, value, onChange, disabled, children }: {
   )
 }
 
+/** `counts` undefined: still loading, so no type is said to be without data. */
 export function PriceTypeSelector({ value, counts, onChange }: {
   value: PriceTypeKey | null
-  counts: Record<string, number>
+  counts: Record<string, number> | undefined
   onChange: (v: PriceTypeKey) => void
 }) {
   const { t } = useI18n()
   const { priceType } = useLabels()
   return (
     <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2" role="tablist" aria-label={t('prices.type.label')}>
-      {[...PRICE_TYPE_ORDER, ...((counts.other ?? 0) > 0 ? ['other' as const] : [])].map((k) => {
-        const n = counts[k] ?? 0
+      {[...PRICE_TYPE_ORDER, ...(counts?.other ? ['other' as const] : [])].map((k) => {
+        const empty = counts !== undefined && !counts[k]
         const active = k === value
         return (
           <button
@@ -47,12 +48,12 @@ export function PriceTypeSelector({ value, counts, onChange }: {
             className={clsx(
               'flex flex-col items-start rounded-sm border px-3.5 py-2 text-left transition-colors min-w-0',
               active ? 'border-forest-800 bg-forest-800 text-ivory'
-                : n ? 'border-line bg-white text-charcoal hover:border-forest-600' : 'border-dashed border-line bg-paper text-muted hover:border-forest-300',
+                : empty ? 'border-dashed border-line bg-paper text-muted hover:border-forest-300' : 'border-line bg-white text-charcoal hover:border-forest-600',
             )}
           >
             <span className="font-serif text-[1.05rem] font-semibold leading-tight">{t(`prices.type.short.${k}`)}</span>
             <span className={clsx('text-[0.8rem] mt-0.5 leading-snug', active ? 'text-gold-light' : 'text-muted')}>
-              {t(`prices.type.hint.${k}`)}{!n && <> · <span className="uppercase tracking-[0.06em] text-[0.72rem]">{t('prices.type.noData')}</span></>}
+              {t(`prices.type.hint.${k}`)}{empty && <> · <span className="uppercase tracking-[0.06em] text-[0.72rem]">{t('prices.type.noData')}</span></>}
             </span>
           </button>
         )
@@ -63,7 +64,7 @@ export function PriceTypeSelector({ value, counts, onChange }: {
 
 export function FilterBar({ facets, typeCounts, state, update, reset, hasDimFilters }: {
   facets: FacetsResponse | undefined
-  typeCounts: Record<string, number>
+  typeCounts: Record<string, number> | undefined
   state: PriceFilterState
   update: (p: Partial<PriceFilterState>) => void
   reset: () => void

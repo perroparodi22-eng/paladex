@@ -12,6 +12,11 @@ a demo seed, a setting. Every entry is keyed by that counter, read BEFORE the co
 entry is never older than its key: a commit during the computation only makes it newer), and by
 the day; a new counter empties the store. Nothing is cached while the request's own connection
 holds uncommitted writes, and nothing at all for a database that is not a SQLite file.
+
+An update commits every second or so, which would have every page of those minutes rebuild
+everything. While one is running (`update_running`) the counter is read once a minute, the rhythm at
+which an open page reloads itself then (frontend/src/lib/collect.ts). What a person changes in the
+app shows at once all the same (`look_again`, called by `db.get_db`).
 """
 from __future__ import annotations
 
@@ -20,22 +25,28 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 from collections import OrderedDict
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterator
+from contextlib import contextmanager
 from datetime import date
 from typing import TypeVar
 
 from sqlalchemy.orm import Session
+
+from ..pages_first import make_way
 
 log = logging.getLogger(__name__)
 V = TypeVar("V")
 
 MAX_ENTRIES = 48
 MAX_BYTES = 64 * 1024 * 1024     # rendered answers (bytes) kept at most, all entries together
+LOOK_EVERY_S = 60                # ... at the change counter, while an update is running
 
 _lock = threading.Lock()
-_watch: dict = {"engine": None, "path": None, "inode": None, "conn": None, "version": None}
+_watch: dict = {"engine": None, "path": None, "inode": None, "conn": None, "version": None, "looked": None}
 _store: OrderedDict[tuple, object] = OrderedDict()
+_updating = False
 
 
 def _reset_watch(engine, path: str | None) -> None:
@@ -45,8 +56,25 @@ def _reset_watch(engine, path: str | None) -> None:
             conn.close()
         except sqlite3.Error:  # pragma: no cover
             pass
-    _watch.update(engine=engine, path=path, inode=None, conn=None, version=None)
+    _watch.update(engine=engine, path=path, inode=None, conn=None, version=None, looked=None)
     _store.clear()
+
+
+@contextmanager
+def update_running() -> Iterator[None]:
+    """Around a collection of this server (api/meta.py)."""
+    global _updating
+    _updating = True
+    try:
+        yield
+    finally:
+        _updating = False
+
+
+def look_again() -> None:
+    """The next answer is built from the database as it is now."""
+    with _lock:
+        _watch["looked"] = None
 
 
 def _inode(path: str) -> tuple[int, int] | None:
@@ -76,6 +104,9 @@ def _version(db: Session) -> tuple | None:
         if _watch["engine"] is not engine or _watch["path"] != path or _watch["inode"] != ino:
             _reset_watch(engine, path)
             _watch["inode"] = ino
+        looked = _watch["looked"]
+        if _updating and looked is not None and time.monotonic() - looked < LOOK_EVERY_S:
+            return (id(engine), path, _watch["version"])
         try:
             if _watch["conn"] is None:
                 conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=5)
@@ -85,6 +116,7 @@ def _version(db: Session) -> tuple | None:
             log.debug("data_version unavailable: %s", e)
             _reset_watch(engine, path)
             return None
+        _watch["looked"] = time.monotonic()
         if v != _watch["version"]:
             _store.clear()
             _watch["version"] = v
@@ -149,6 +181,7 @@ def _warm_prices(db: Session) -> None:
 
     types = [p["key"] for p in json.loads(prices.facets(f=filters(None), db=db).body)["price_types"] if p["count"]]
     for t in types:
+        make_way()
         prices.facets(f=filters(t), db=db)
         prices.series(f=filters(t, start), currency="USD", freq="M", ids=None, db=db)
         prices.latest(f=filters(t), currency="USD", freq="M", db=db)
@@ -160,14 +193,24 @@ def _warm_prices(db: Session) -> None:
 # ---------------------------------------------------------------------------
 
 _warm = {"enabled": False, "running": False}
+_ready = threading.Event()       # the first warm-up is over
 
 
 def enable_warming() -> None:
     """Called by the server at start-up (never by the command-line tools, whose process ends)."""
     _warm["enabled"] = True
+    _ready.clear()
+
+
+def wait_until_ready(timeout: float = 60.0) -> None:
+    """The first update waits for the first warm-up: the first page is what the owner is looking at."""
+    if _warm["enabled"]:
+        _ready.wait(timeout)
 
 
 def warm_in_background() -> None:
+    """New data is in: rebuild the shared aggregates from it (server only)."""
+    look_again()
     if not _warm["enabled"] or _warm["running"]:
         return
     _warm["running"] = True
@@ -180,11 +223,14 @@ def _warm_now() -> None:
         from . import countries, overview, trade
 
         with session_factory()() as db:
-            trade.trade_facets(db=db)          # every trade total (also the countries map's)
-            countries.list_countries(db=db)
-            overview.overview(lang="it", db=db)
-            _warm_prices(db)
+            for build in (lambda: overview.overview(lang="it", db=db),
+                          lambda: countries.list_countries(db=db),
+                          lambda: trade.trade_facets(db=db),
+                          lambda: _warm_prices(db)):
+                make_way()
+                build()
     except Exception:  # pragma: no cover - a warm-up never matters for correctness
         log.debug("warm-up failed", exc_info=True)
     finally:
         _warm["running"] = False
+        _ready.set()

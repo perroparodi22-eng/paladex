@@ -33,6 +33,7 @@ export default {
     'f.origins': 'Origine del miele',
     'f.allOrigins': 'Tutte',
     'f.moreOrigins': '+ altre {n}',
+    'f.moreOrigins1': "+ un'altra",
     'f.fewerOrigins': 'Mostra meno',
     'f.variety': 'Varietà',
     'f.allVarieties': 'Tutte le varietà',
@@ -142,6 +143,7 @@ export default {
 
     'disc.title': 'Le fonti non concordano',
     'disc.notice': '{n} casi in cui due o più fonti indicano prezzi diversi di oltre il {t}% per la stessa origine, varietà, mercato e periodo. Mostriamo tutti i valori: nessuno viene scelto o corretto.',
+    'disc.notice1': 'In un caso due o più fonti indicano prezzi diversi di oltre il {t}% per la stessa origine, varietà, mercato e periodo. Mostriamo tutti i valori: nessuno viene scelto o corretto.',
     'disc.spread': 'differenza {pct}',
     'disc.see': 'Vedi il confronto',
     'disc.grades': 'colori: {c}',
@@ -218,6 +220,7 @@ export default {
     'f.origins': 'Honey origin',
     'f.allOrigins': 'All',
     'f.moreOrigins': '+ {n} more',
+    'f.moreOrigins1': '+ 1 more',
     'f.fewerOrigins': 'Show less',
     'f.variety': 'Variety',
     'f.allVarieties': 'All varieties',
@@ -327,6 +330,7 @@ export default {
 
     'disc.title': 'Sources disagree',
     'disc.notice': '{n} cases where two or more sources report prices more than {t}% apart for the same origin, variety, market and period. All values are shown: none is chosen or corrected.',
+    'disc.notice1': 'In one case two or more sources report prices more than {t}% apart for the same origin, variety, market and period. All values are shown: none is chosen or corrected.',
     'disc.spread': '{pct} apart',
     'disc.see': 'See the comparison',
     'disc.grades': 'colours: {c}',

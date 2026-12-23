@@ -17,9 +17,10 @@ Endpoints, field names and the confidence of every detail are documented in
     * The keyless MyMarketNews file repository (AMS's own archive of every published document,
       slug 2901: ``/filerepo/reports?field_slug_id_value=2901``, 50 rows a page, newest first) fills
       the issues the two routes above miss: every issue since Oct 2025, and any month the AMS URL
-      overwrote unseen. It is read only while a market month of the last ``MMN_GAP_MONTHS`` has no
-      issue on file (a new hole: the next run of the day; an old one: every ``MMN_RECHECK_DAYS``),
-      at most once a day, so the monthly run stays two requests. Each listed PDF of the last
+      overwrote unseen. It also gives each issue read from the AMS URL an address of its own (that URL
+      shows another issue a month later). It is read only while a market month of the last
+      ``MMN_GAP_MONTHS`` has no issue on file (a new hole: the next run of the day; an old one: every
+      ``MMN_RECHECK_DAYS``) or an issue has no address yet, at most once a day. Each listed PDF of the last
       ``MMN_BACKFILL_DAYS`` is downloaded once (remembered in the collector state, archived by
       hash) unless an issue within ``REPORT_DATE_MATCH_DAYS`` of its date came from ESMIS or the
       AMS URL; a copy whose printed issue date is already on file (a re-upload) is not stored
@@ -60,7 +61,6 @@ Endpoints, field names and the confidence of every detail are documented in
 from __future__ import annotations
 
 import calendar
-import copy
 import difflib
 import html
 import io
@@ -75,10 +75,11 @@ from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, TradeFlow, Variety
-from ..models import AppSetting, PriceObservation, ProductionStat, Report
+from ..models import PriceObservation, ProductionStat, Report
+from ..pages_first import step_by_step
 from ..reference.countries import country_name, lookup_iso3
 from ..reference.varieties import detect_color_grade, normalize_variety
 from .base import (
@@ -135,27 +136,6 @@ def _months_text(labels: list[str]) -> str:
     return f"{text} ({len(labels)} month{'s' if len(labels) != 1 else ''})"
 
 
-def _state_key(source_key: str) -> str:
-    return f"collector_state:{source_key}"
-
-
-def _load_state(ctx: CollectContext) -> dict:
-    """Small per-collector bookkeeping (e.g. which GATS releases were processed).
-
-    Stored in `AppSetting` next to the data, so it commits and rolls back with it."""
-    row = ctx.session.get(AppSetting, _state_key(ctx.source.key))
-    return copy.deepcopy(row.value) if row is not None and isinstance(row.value, dict) else {}
-
-
-def _save_state(ctx: CollectContext, state: dict) -> None:
-    row = ctx.session.get(AppSetting, _state_key(ctx.source.key))
-    if row is None:
-        ctx.session.add(AppSetting(key=_state_key(ctx.source.key), value=copy.deepcopy(state)))
-    else:
-        row.value = copy.deepcopy(state)    # new object, so SQLAlchemy sees the JSON change
-    ctx.session.flush()
-
-
 def _ci_get(rec: dict, name: str) -> Any:
     """Dict lookup by exact key, then case-insensitively (APIs vary casing: hS10Code)."""
     if name in rec:
@@ -207,7 +187,8 @@ _ORGANIC = re.compile(r"\b(certified\s+(for\s+)?)?organic\b", re.I)
 # 1) AMS National Honey Report (FVMHONEY) - PDF parser (pure functions)
 # =============================================================================================
 
-PARSER_VERSION = "fvmhoney/2026.11-3"
+PARSER_VERSION = "fvmhoney/2026.12-1"
+CORRECTED_COPY = " (corrected copy)"        # end of the title of an issue re-released with corrections
 
 # Section keys
 BEEKEEPER = "beekeeper"                     # prices paid to US beekeepers (producer prices)
@@ -276,7 +257,7 @@ _PLACEHOLDER = re.compile(
 _HEADER_WORDS = ("state", "floral", "color", "colour", "price", "origin", "province", "country", "source")
 _ACE_NOTE = re.compile(r"^(?:\d+\.\s*)?(source|cif value|total value|note|notes|data source)\s*[:.]")
 _HTS = re.compile(r"\b0409(?:\.?\d){6}\b")
-_ACE_NUM = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$|^[-–]{1,2}$")
+_ACE_NUM = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$|^[-–]{1,2}$|^#[A-Z/0!?]+$|^#{3,}$")
 
 # (section, pattern on the lower-cased line, max line length (0 = any))
 _HEADINGS: list[tuple[str, re.Pattern, int]] = [
@@ -311,16 +292,40 @@ US_STATES = {
     "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina", "south dakota", "tennessee", "texas",
     "utah", "vermont", "virginia", "washington", "west virginia", "wisconsin", "wyoming",
 }
+# The two Dakotas are printed as one label ("DAKOTA"; "DAKOTAS" until January 2025): a producing area of
+# the report, not a state.
+US_AREAS = {"dakota"}
+# Some issues print a state as its postal code (NE, OK and OR on 30 Nov 2026). Louisiana's is left out:
+# "LA" is also how the report abbreviates Light Amber.
+_STATE_CODES = {
+    "AL": "ALABAMA", "AK": "ALASKA", "AZ": "ARIZONA", "AR": "ARKANSAS", "CA": "CALIFORNIA", "CO": "COLORADO",
+    "CT": "CONNECTICUT", "DE": "DELAWARE", "FL": "FLORIDA", "GA": "GEORGIA", "HI": "HAWAII", "ID": "IDAHO",
+    "IL": "ILLINOIS", "IN": "INDIANA", "IA": "IOWA", "KS": "KANSAS", "KY": "KENTUCKY", "ME": "MAINE",
+    "MD": "MARYLAND", "MA": "MASSACHUSETTS", "MI": "MICHIGAN", "MN": "MINNESOTA", "MS": "MISSISSIPPI",
+    "MO": "MISSOURI", "MT": "MONTANA", "NE": "NEBRASKA", "NV": "NEVADA", "NH": "NEW HAMPSHIRE",
+    "NJ": "NEW JERSEY", "NM": "NEW MEXICO", "NY": "NEW YORK", "NC": "NORTH CAROLINA", "ND": "NORTH DAKOTA",
+    "OH": "OHIO", "OK": "OKLAHOMA", "OR": "OREGON", "PA": "PENNSYLVANIA", "RI": "RHODE ISLAND",
+    "SC": "SOUTH CAROLINA", "SD": "SOUTH DAKOTA", "TN": "TENNESSEE", "TX": "TEXAS", "UT": "UTAH",
+    "VT": "VERMONT", "VA": "VIRGINIA", "WA": "WASHINGTON", "WV": "WEST VIRGINIA", "WI": "WISCONSIN",
+    "WY": "WYOMING",
+}
 CA_PROVINCES = {
     "alberta", "british columbia", "manitoba", "new brunswick", "newfoundland", "newfoundland and labrador",
     "nova scotia", "ontario", "prince edward island", "quebec", "saskatchewan",
 }
-# Row labels misspelt in real issues (2024-2025). The corrected name is used for the series; the
+# Row labels misspelt in real issues (2024-2026). The corrected name is used for the series; the
 # label as printed is kept in `extra["label_as_printed"]`. Only exact, unambiguous slips are listed.
 _LABEL_TYPOS = {
     "orgeon": "OREGON", "louisana": "LOUISIANA", "flordia": "FLORIDA", "georiga": "GEORGIA",
-    "uruguary": "URUGUAY", "wisconson": "WISCONSIN",
+    "uruguary": "URUGUAY", "wisconson": "WISCONSIN", "indiaia": "INDIA", "quebeca": "QUEBEC",
+    "missippi": "MISSISSIPPI", "dakotas": "DAKOTA",
 }
+# The same for the floral column. "CanoLight Amber" is "Canola" after a find-and-replace of "la" by
+# "Light Amber" on the publisher's side (six issues from July 2025; the colour has its own column).
+_FLORAL_TYPOS = {("canolight", "amber"): "Canola", ("canoloa",): "Canola"}
+# The names above that earlier versions of the reader kept as printed: the part of the series key, before
+# and after (`_withdraw_misprints`).
+_MISPRINTS_STORED = {"|missippi|": "|mississippi|", "|dakotas|": "|dakota|", "|canoloa|": "|canola|"}
 # Country names as CBP/AMS print them that the generic country vocabulary does not resolve.
 _ORIGIN_ALIASES = {
     "burma (myanmar)": "MMR", "madagascar (malagasy)": "MDG", "north macedonia, republic of": "MKD",
@@ -335,6 +340,7 @@ _ORIGIN_ALIASES = {
     "ivory coast": "CIV", "cote d'ivoire": "CIV", "brunei": "BRN", "micronesia": "FSM",
     "congo (kinshasa)": "COD", "congo (brazzaville)": "COG", "united kingdom": "GBR",
     "united arab emirates": "ARE", "dominican republic": "DOM", "new zealand": "NZL",
+    "gambia, the": "GMB", "st. lucia": "LCA", "naoero": "NRU",      # Nauru's own name for itself (2026)
 }
 # Floral descriptors USDA prints that the generic variety vocabulary spells differently.
 _USDA_FLORAL_ALIASES = [
@@ -678,7 +684,7 @@ def pdf_layout(content: bytes) -> PdfLayout:
         images: dict[int, float] = {}
         block = 0
         with pdfplumber.open(io.BytesIO(content)) as pdf:
-            for pno, page in enumerate(pdf.pages, 1):
+            for pno, page in enumerate(step_by_step(pdf.pages), 1):
                 area = float(page.width) * float(page.height) or 1.0
                 images[pno] = sum(max(0.0, float(im["x1"]) - float(im["x0"])) *
                                   max(0.0, float(im["bottom"]) - float(im["top"])) for im in page.images) / area
@@ -759,17 +765,19 @@ def split_price_tail(text: str) -> tuple[str, tuple[float, float | None, bool] |
     return stripped[: m.start()].rstrip(), (low, high, c1 or c2)
 
 
-def _canonical_label(text: str) -> str:
-    """A row label with a known misspelling corrected (case kept upper)."""
+def _canonical_label(text: str, section: str) -> str:
+    """A row label with a known misspelling corrected and, in the US table, a postal code written out."""
     t = _collapse(text)
+    if section == BEEKEEPER and t in _STATE_CODES:
+        return _STATE_CODES[t]
     return _LABEL_TYPOS.get(t.lower().strip(" .:"), t)
 
 
 def _geo(text: str, section: str) -> str | None:
     """Resolve a row label (state, province or country) for a price section."""
-    t = _canonical_label(text).lower().strip(" .:")
+    t = _canonical_label(text, section).lower().strip(" .:")
     if section == BEEKEEPER:
-        return "USA" if t in US_STATES else None
+        return "USA" if t in US_STATES or t in US_AREAS else None
     if section == CANADA:
         return "CAN" if t in CA_PROVINCES or t == "canada" else None
     if section in (IMPORTER, ACE_IMPORTS):
@@ -787,11 +795,10 @@ def ace_origin(label: str) -> tuple[str | None, str | None]:
     t = _collapse(label)
     if re.fullmatch(r"(?i)(grand\s+)?total(\s+all\s+countries)?|world", t):
         return "WLD", None
-    m = re.fullmatch(r"(?i)(.+?),\s*canada", t)      # "BRITISH COLUMBIA (INTERIOR), CANADA"
-    if m and re.sub(r"\s*\(.*?\)", "", m.group(1)).strip().lower() in CA_PROVINCES:
-        return "CAN", m.group(1).strip().upper()
-    if t.lower() in CA_PROVINCES:                    # a province printed without ", CANADA"
-        return "CAN", t.upper()
+    # "BRITISH COLUMBIA (INTERIOR), CANADA"; also seen: no ", CANADA", or a full stop for the comma
+    province = _canonical_label(re.sub(r"(?i)[,.]\s*canada$", "", t), ACE_IMPORTS)
+    if re.sub(r"\s*\(.*?\)", "", province).strip().lower() in CA_PROVINCES:
+        return "CAN", province.upper()
     return _geo(t, ACE_IMPORTS), None
 
 
@@ -821,6 +828,15 @@ _COLOR_SUFFIX = re.compile(
 )
 _COLOR_TYPOS = {"whitte": "white"}
 _COLORISH = re.compile(r"\b(?:white|amber|light|dark)\b", re.I)
+
+
+def _fix_floral_typos(tokens: list[str], xs: list[float]) -> tuple[list[str], list[float]]:
+    """The words of a descriptor (and their positions) with a known slip in the floral name corrected."""
+    for words, name in _FLORAL_TYPOS.items():
+        n = len(words)
+        if tuple(t.lower() for t in tokens[:n]) == words:
+            return [name, *tokens[n:]], ([xs[0], *xs[n:]] if len(xs) == len(tokens) else xs)
+    return tokens, xs
 
 
 def split_color(tokens: list[str]) -> tuple[list[str], str | None, int, str | None]:
@@ -929,7 +945,8 @@ def _ace_fields(norm: str) -> list[str]:
 
 
 def _ace_number(token: str) -> float | None:
-    if re.fullmatch(r"[-–]{1,2}", token):
+    """The number of a cell; None for '-' and for a spreadsheet error printed in its place (#NAME?)."""
+    if re.fullmatch(r"[-–]{1,2}|#.*", token):
         return None
     return float(token.replace(",", ""))
 
@@ -1150,24 +1167,24 @@ class _HoneyReportParser:
         first = cells[0]
         iso = _geo(first, section)
         if iso:
-            return _canonical_label(first), iso, len(first.split()), _collapse(first), None
+            return _canonical_label(first, section), iso, len(first.split()), _collapse(first), None
         words = body.split()
         for n in range(min(4, len(words)), 0, -1):        # cells merged in the PDF: try word prefixes
             cand = " ".join(words[:n])
             iso = _geo(cand, section)
             if iso:
-                return _canonical_label(cand), iso, n, cand, None
+                return _canonical_label(cand, section), iso, n, cand, None
         # "CALIFORNIABuckwheat": an upper-case label glued to the floral source (Feb 2025 issue)
         m = re.fullmatch(r"([A-Z][A-Z.'&-]{2,})([A-Z][a-z][A-Za-z()'-]*)", words[0])
         if m:
             iso = _geo(m.group(1), section)
             if iso:
-                return _canonical_label(m.group(1)), iso, 1, m.group(1), m.group(2)
+                return _canonical_label(m.group(1), section), iso, 1, m.group(1), m.group(2)
         if _is_upper_label(first):
             # A label we do not know: US/CA region names are kept as printed (e.g. "DAKOTA");
             # an unknown origin country is returned without ISO3 so the caller can warn.
-            return (_canonical_label(first), {BEEKEEPER: "USA", CANADA: "CAN"}.get(section), len(first.split()),
-                    _collapse(first), None)
+            return (_canonical_label(first, section), {BEEKEEPER: "USA", CANADA: "CAN"}.get(section),
+                    len(first.split()), _collapse(first), None)
         # Mixed case ("Laos") or with punctuation ("KOREA, SOUTH"): still a new label, never a continuation.
         return _collapse(first), None, len(first.split()), _collapse(first), None
 
@@ -1223,6 +1240,8 @@ class _HoneyReportParser:
         if ph is not None:
             self.placeholders[self.section] += 1
             return
+        if self.carry is None and self.section == CANADA:
+            self.carry = ("CANADA", "CAN", "")      # 2024 issues: no label column, the heading names the origin
         if self.carry is None:
             self.warn(line, "price row without a state/origin label - skipped")
             return
@@ -1234,6 +1253,7 @@ class _HoneyReportParser:
             self.prev = _PrevRow(None, False, True, None, readable=False)
             self.warn(line, "row holds more than one price (two tables side by side?) - skipped")
             return
+        desc_tokens, desc_xs = _fix_floral_typos(desc_tokens, desc_xs)
         # Floral source and colour first: a row skipped for its price still names the floral source
         # that the colour-only rows below it continue.
         rest, color, cstart, problem = split_color(desc_tokens)
@@ -1295,8 +1315,8 @@ class _HoneyReportParser:
             return False
         iso = _geo(text, self.section or "")
         if iso or (not self.in_heading and _is_upper_label(text)):
-            self.carry = (_canonical_label(text), iso if iso else {BEEKEEPER: "USA", CANADA: "CAN"}.get(self.section),
-                          text)
+            self.carry = (_canonical_label(text, self.section or ""),
+                          iso if iso else {BEEKEEPER: "USA", CANADA: "CAN"}.get(self.section), text)
             self.prev = None
             if not same_block:
                 self.label_x, self.label_block = line.x0, line.block
@@ -1368,7 +1388,9 @@ class _HoneyReportParser:
                 t.warned_month = True
             return
         if len(nums) != len(t.fields):
-            # a blank cell (no '-') or a stray number: the columns cannot be matched unambiguously
+            # A blank cell (no '-') or a stray number: the columns cannot be matched unambiguously.
+            if len(nums) < len(t.fields) and t.fields[0] == "kg" and nums[0] in ("-", "–"):
+                return      # first number printed '-': no kilograms this month, only year-to-date figures
             self.ace_misaligned.append(f"p.{line.page} {_collapse(label)} ({len(nums)}/{len(t.fields)} cells)")
             return
         label = _collapse(label)
@@ -1584,14 +1606,21 @@ ESMIS_FVMHONEY_URL = "https://esmis.nal.usda.gov/api/v1/release/findByIdentifier
 ESMIS_PUBLICATION_URL = "https://esmis.nal.usda.gov/publication/national-honey-report"
 AMS_LATEST_URL = "https://www.ams.usda.gov/mnreports/fvmhoney.pdf"
 AMS_MIRROR_URL = "https://ams-prod.azureedge.us/mnreports/fvmhoney.pdf"
+MMN_ISSUES_URL = f"{MMN_FILEREPO_URL}?field_slug_id_value={MMN_SLUG_ID}"
+# Addresses that open another issue a month later (AMS overwrites its file) or the list of all of them:
+# a report keeps one only until the MyMarketNews archive gives the issue an address of its own.
+MOVING_URLS = (AMS_LATEST_URL, AMS_MIRROR_URL, MMN_ISSUES_URL)
 # In-app link to a report's archived original (served by api/reports.py, byte for byte as downloaded).
 ARCHIVED_REPORT_FILE_URL = "/api/reports/{report_id}/file"
+# Prices that link to one of the two: the number of the in-app link is right only in the database that wrote it.
+_NO_ADDRESS = or_(PriceObservation.source_url.in_(MOVING_URLS), PriceObservation.source_url.startswith("/api/reports/"))
 HONEY_BACKFILL_RELEASES = 24        # newest ESMIS issues downloaded and parsed
 ESMIS_MAX_PAGES = 2                 # ESMIS pages read for the first backfill (25 rows per page)
 ESMIS_EMPTY_RETRIES = 3             # ESMIS sometimes answers with an empty list; retry, 5 s apart
 REPORT_DATE_MATCH_DAYS = 4          # an AMS issue within this many days of an ESMIS release = same issue
 # MyMarketNews file repository (official AMS archive of every published issue), used to fill the
-# issues ESMIS no longer files (since Oct 2025) and the months the AMS "latest" URL overwrote unseen.
+# issues ESMIS no longer files (since Oct 2025) and the months the AMS "latest" URL overwrote unseen,
+# and for the permanent address of the issues read from that URL.
 MMN_GAP_MONTHS = 24                 # market months checked for holes, back from the newest one on file
 MMN_BACKFILL_DAYS = 730             # documents dated within this many days of the newest one listed
 MMN_MAX_PAGES = 6                   # listing pages read per check
@@ -1631,7 +1660,7 @@ class UsdaHoneyReportCollector(Collector):
     def collect(self, ctx: CollectContext) -> None:
         errors: list[CollectorError] = []
         successes = 0
-        state = _load_state(ctx)
+        state = ctx.load_state()
         not_honey: dict[str, str] = state.setdefault("not_fvmhoney", {})
 
         # 1) ESMIS archive: download the newest releases not yet parsed (oldest first, so a corrected
@@ -1660,7 +1689,7 @@ class UsdaHoneyReportCollector(Collector):
                 successes += 1
             except NotAHoneyReport as exc:
                 not_honey[rel.pdf_url] = str(exc)[:200]
-                _save_state(ctx, state)
+                ctx.save_state(state)
                 ctx.warn(f"ESMIS release of {key} ({rel.pdf_url}) is filed under FVMHONEY but {exc}; ignored")
                 ctx.checkpoint()
             except CollectorError as exc:
@@ -1669,7 +1698,7 @@ class UsdaHoneyReportCollector(Collector):
                 ctx.warn(f"Issue of {key} ({rel.pdf_url}) not processed: {exc}")
         if releases and listing_complete and not pending and not state.get("esmis_backfill_done"):
             state["esmis_backfill_done"] = True         # later runs read only the first ESMIS page
-            _save_state(ctx, state)
+            ctx.save_state(state)
 
         for rel in releases:
             if rel.pdf_url in not_honey:
@@ -1691,7 +1720,8 @@ class UsdaHoneyReportCollector(Collector):
             ctx.warn(f"AMS latest issue not processed: {exc}")
 
         # 3) MyMarketNews file repository: the issues still missing after 1) and 2), each downloaded
-        #    once. Consulted only while a market month is missing, so the monthly run stays cheap.
+        #    once, and the address of the newest one. Consulted only while one of the two is missing, so
+        #    the monthly run stays cheap.
         if self._mmn_due(ctx, state):
             try:
                 self._mmn_backfill(ctx, state, not_honey)
@@ -1700,15 +1730,19 @@ class UsdaHoneyReportCollector(Collector):
                 errors.append(exc)
                 if successes or not isinstance(exc, Offline):   # host problem: retried tomorrow, not every run
                     state.setdefault("mmn", {})["attempted"] = _today().isoformat()
-                    _save_state(ctx, state)
+                    ctx.save_state(state)
                 missing = self._missing_months(ctx)
-                ctx.warn(f"MyMarketNews archive unavailable ({exc})"
-                         + (f"; market months still without an issue: {_months_text(missing)}" if missing else ""))
+                if missing == []:       # only the address of the newest issue has to wait
+                    ctx.note(f"MyMarketNews archive unavailable ({exc})")
+                else:
+                    ctx.warn(f"MyMarketNews archive unavailable ({exc})"
+                             + (f"; market months still without an issue: {_months_text(missing)}" if missing else ""))
 
         if successes == 0 and errors:
             if all(isinstance(e, Offline) for e in errors):
                 raise errors[0]
             raise CollectorError("; ".join(str(e) for e in errors)[:1000])
+        self._withdraw_misprints(ctx)
 
     # -------------------------------------------------------------- steps
     def _esmis_page(self, ctx: CollectContext, page: int) -> tuple[list[EsmisRelease], int]:
@@ -1774,7 +1808,12 @@ class UsdaHoneyReportCollector(Collector):
 
     @staticmethod
     def _issue_title(parsed: HoneyReportParse, issue: date) -> str:
-        return f"National Honey Report – {_long_date(issue)}" + (" (corrected copy)" if parsed.corrected else "")
+        return f"National Honey Report – {_long_date(issue)}" + (CORRECTED_COPY if parsed.corrected else "")
+
+    def _corrected_copy_on_file(self, ctx: CollectContext, issue: date) -> bool:
+        return ctx.session.scalar(select(func.count(Report.id)).where(
+            Report.source_id == ctx.source.id,
+            Report.title == f"National Honey Report – {_long_date(issue)}{CORRECTED_COPY}")) > 0
 
     @staticmethod
     def _market_label(parsed: HoneyReportParse) -> str | None:
@@ -1803,13 +1842,41 @@ class UsdaHoneyReportCollector(Collector):
             ctx.warn(f"{title}: issue date printed in the PDF ({parsed.issue_date}) differs from the "
                      f"{listed_by} date ({release_date}); using the printed date")
         title = self._issue_title(parsed, issue)
-        self._store(ctx, parsed, issue, title=title, source_url=doc.url, raw_document_id=doc.raw_document_id)
+        if parsed.corrected or not self._corrected_copy_on_file(ctx, issue):
+            self._store(ctx, parsed, issue, title=title, source_url=doc.url, raw_document_id=doc.raw_document_id)
+        else:       # read again (new computer, forced run): its rows would push out the right ones
+            ctx.note(f"{title}: replaced by its corrected copy, already on file; only the file is archived")
         report, _ = ctx.add_report(report_key=report_key, title=title, url=url,
                                    published_at=published_at or release_date, period_label=self._market_label(parsed),
                                    raw_document_id=doc.raw_document_id, narrative=parsed.narrative)
         if report.period_label is None and parsed.market_month:
             report.period_label = self._market_label(parsed)        # late metadata: filled, never changed
+        if report.url in MOVING_URLS:
+            self._give_address(ctx, report, url)
         ctx.checkpoint()
+
+    # -------------------------------------------------------------- addresses
+    @staticmethod
+    def _unaddressed_reports(ctx: CollectContext) -> list[Report]:
+        return list(ctx.session.scalars(select(Report).where(
+            Report.source_id == ctx.source.id, Report.url.in_(MOVING_URLS))))
+
+    def _unaddressed_issues(self, ctx: CollectContext) -> set[date]:
+        """The issues whose report, or prices, do not link to an address of their own yet."""
+        prices = select(PriceObservation.published_at).distinct().where(
+            PriceObservation.source_id == ctx.source.id, PriceObservation.is_current.is_(True), _NO_ADDRESS)
+        return {r.published_at for r in self._unaddressed_reports(ctx)} | set(ctx.session.scalars(prices))
+
+    @staticmethod
+    def _link_prices(ctx: CollectContext, url: str, which) -> None:
+        """The archive's permanent address for the prices of `which` that have none."""
+        ctx.session.execute(
+            update(PriceObservation).where(PriceObservation.source_id == ctx.source.id, which, _NO_ADDRESS)
+            .values(source_url=url).execution_options(synchronize_session="fetch"))
+
+    def _give_address(self, ctx: CollectContext, report: Report, url: str) -> None:
+        report.url = url
+        self._link_prices(ctx, url, PriceObservation.published_at == report.published_at)
 
     # -------------------------------------------------------------- MyMarketNews file repository
     def _missing_months(self, ctx: CollectContext) -> list[str] | None:
@@ -1827,7 +1894,8 @@ class UsdaHoneyReportCollector(Collector):
 
     def _mmn_due(self, ctx: CollectContext, state: dict) -> bool:
         """Read the MyMarketNews listing only when it can fill something: a month is missing and the
-        hole is new, or was last looked up MMN_RECHECK_DAYS ago. At most one attempt a day."""
+        hole is new, or was last looked up MMN_RECHECK_DAYS ago; or an issue has no address of its own
+        yet (looked up daily while it is new). At most one attempt a day."""
         if ctx.force:
             return True
         mmn = state.get("mmn") or {}
@@ -1837,7 +1905,10 @@ class UsdaHoneyReportCollector(Collector):
         missing = self._missing_months(ctx)
         if missing is None:             # nothing on file (ESMIS and AMS failed): the archive is all that is left
             return True
-        if not missing:
+        unaddressed = self._unaddressed_issues(ctx)
+        if any((today - issue).days < MMN_RECHECK_DAYS for issue in unaddressed):
+            return True
+        if not missing and not unaddressed:
             return False
         if missing != mmn.get("missing"):
             return True
@@ -1889,7 +1960,7 @@ class UsdaHoneyReportCollector(Collector):
             Report.source_id == ctx.source.id, Report.raw_document_id.is_not(None),
             Report.published_at >= d - timedelta(days=REPORT_DATE_MATCH_DAYS),
             Report.published_at <= d + timedelta(days=REPORT_DATE_MATCH_DAYS),
-        )).all() if mmn_too or urlparse(r.url or "").netloc != MMN_HOST]
+        )).all() if mmn_too or r.url in MOVING_URLS or urlparse(r.url).netloc != MMN_HOST]
         rows.sort(key=lambda r: abs((r.published_at - d).days))
         return rows[0] if rows else None
 
@@ -1904,10 +1975,12 @@ class UsdaHoneyReportCollector(Collector):
                 del files[url]          # left the backfill window
         pending = 0
         for d in docs:
-            if d.url in not_honey or (d.url in files and not ctx.force):
-                continue
-            if self._issue_on_file(ctx, d.report_date) is not None:
-                continue                # the issue came from ESMIS or the AMS latest URL: never twice
+            on_file = self._issue_on_file(ctx, d.report_date)
+            if on_file is not None and on_file.url in MOVING_URLS:
+                self._give_address(ctx, on_file, d.url)
+                files[d.url] = f"address of report {on_file.report_key}"
+            if on_file is not None or d.url in not_honey or (d.url in files and not ctx.force):
+                continue                # an issue that came from ESMIS or the AMS latest URL: never twice
             try:
                 files[d.url] = self._process_mmn(ctx, d)
             except NotAHoneyReport as exc:
@@ -1917,7 +1990,7 @@ class UsdaHoneyReportCollector(Collector):
                 pending += 1
                 ctx.warn(f"MyMarketNews issue of {d.report_date} ({d.url}) not processed: {exc}")
                 continue
-            _save_state(ctx, state)
+            ctx.save_state(state)
             ctx.checkpoint()
         missing = self._missing_months(ctx) or []
         mmn["missing"] = missing
@@ -1925,7 +1998,7 @@ class UsdaHoneyReportCollector(Collector):
             mmn.pop("checked", None)    # retried on the next day's run
         else:
             mmn["checked"] = _today().isoformat()
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
         if missing:
             ctx.warn(f"No issue on file for market month(s) {_months_text(missing)}: not in ESMIS, the AMS latest "
@@ -1935,9 +2008,10 @@ class UsdaHoneyReportCollector(Collector):
         """Download, parse and store one MyMarketNews document; returns what happened (kept in the state)."""
         title = f"National Honey Report – {_long_date(d.report_date)}"
         doc = self._mmn_fetch(ctx, d.url, title=title, published_at=d.report_date)
-        if self._already_parsed(ctx, doc.raw_document_id) and not ctx.force:
-            prev = self._report_with_file(ctx, doc.raw_document_id)
-            return f"same file as report {prev.report_key}" if prev else "same file as an issue on file"
+        self._link_prices(ctx, d.url, PriceObservation.raw_document_id == doc.raw_document_id)
+        prev = self._report_with_file(ctx, doc.raw_document_id)
+        if prev is not None and (not ctx.force or prev.url != d.url):       # uploaded twice, or read before
+            return f"same file as report {prev.report_key}"
         parsed = parse_honey_report_pdf(doc.content)
         other = (self._issue_on_file(ctx, parsed.issue_date, mmn_too=not parsed.corrected)
                  if parsed.issue_date else None)
@@ -1977,8 +2051,12 @@ class UsdaHoneyReportCollector(Collector):
                                    raw_document_id=doc.raw_document_id, narrative=parsed.narrative)
         if report.period_label is None and parsed.market_month:
             report.period_label = self._market_label(parsed)
+        for older in self._unaddressed_reports(ctx):
+            if older.id != report.id:
+                older.url = MMN_ISSUES_URL      # the AMS URL shows the new issue from now on
         # AMS overwrites this URL every month: each price links to the archived copy of the exact file
-        # it was parsed from; the AMS URL is kept in `extra["fetched_from"]` (and as the report's URL).
+        # it was parsed from, until the MyMarketNews archive lists the issue under its own address
+        # (`_give_address`); the AMS URL is kept in `extra["fetched_from"]`.
         # (If the matched report already archives other bytes, e.g. the ESMIS copy of the issue, the
         # link would not serve these bytes, so the fetched URL is kept.)
         source_url = (ARCHIVED_REPORT_FILE_URL.format(report_id=report.id)
@@ -2078,6 +2156,22 @@ class UsdaHoneyReportCollector(Collector):
             stored.add(f"{PriceType.IMPORT_UNIT_VALUE.value}|{series_key}")
         if parsed.corrected:
             self._withdraw_superseded(ctx, issue, raw_document_id, stored, title)
+
+    def _withdraw_misprints(self, ctx: CollectContext) -> None:
+        """Rows that earlier versions stored under a misprinted name stop being current once the same
+        price is on file under the right one."""
+        P = PriceObservation
+        current = (P.source_id == ctx.source.id, P.is_current.is_(True), P.is_demo.is_(False))
+        for wrong, right in _MISPRINTS_STORED.items():
+            stored = ctx.session.execute(select(P.series_key, P.price_value).where(
+                *current, P.series_key.contains(wrong, autoescape=True))).all()
+            gone = [key for key, value in stored if ctx.session.scalar(select(P.id).where(
+                *current, P.price_value == value,
+                P.series_key.startswith(key.replace(wrong, right), autoescape=True)).limit(1))]
+            for key in gone:
+                ctx.retire(P, key)
+            if gone:
+                ctx.note(f"{len(gone)} row(s) stored as {wrong} withdrawn: the same prices are on file as {right}")
 
     def _withdraw_superseded(self, ctx: CollectContext, issue: date, raw_document_id: int, stored: set[str],
                              title: str) -> None:
@@ -2293,7 +2387,7 @@ class UsdaFasGatsCollector(Collector):
         except ValueError as exc:
             raise CollectorError("GATS dataReleaseDates is not JSON") from exc
 
-        state = _load_state(ctx)
+        state = ctx.load_state()
         # Months that left the sync window can no longer be revised by us: forget them.
         oldest = min(r.yyyymm for r in releases[:GATS_WINDOW_MONTHS])
         processed: dict[str, str] = {k: v for k, v in state.get("processed", {}).items() if k >= oldest}
@@ -2308,7 +2402,7 @@ class UsdaFasGatsCollector(Collector):
             if complete:
                 processed[rel.yyyymm] = rel.timestamp
                 state["processed"] = processed
-            _save_state(ctx, state)
+            ctx.save_state(state)
             ctx.checkpoint()
             if stop:
                 break

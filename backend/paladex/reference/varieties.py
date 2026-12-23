@@ -81,6 +81,36 @@ def variety_label(v: str, lang: str = "it") -> str:
     return LABELS.get(v, {}).get(lang, v)
 
 
+# Kinds that do not say which honey it is. A source lists several of them side by side: the Cuneo
+# Chamber's list has "Rododendro" (8.00 EUR/kg) and "Millefiori di Alta Montagna" (7.25), both "other".
+SEVERAL_HONEYS = (Variety.OTHER.value, Variety.HONEYDEW.value)
+
+
+def honey_name(variety: str | None, raw: str | None) -> str | None:
+    """The source's own name of a honey of SEVERAL_HONEYS ("Rododendro", "Melata d'abete"); None for
+    every other kind, or when the source says no more than the kind itself ("Honey Dew")."""
+    if variety not in SEVERAL_HONEYS or not raw or not raw.strip():
+        return None
+    name = re.sub(r"^miele\s*[-–]\s*", "", " ".join(raw.split()), flags=re.I)         # ISMEA: "Miele - Sulla"
+    return None if _compact(name) in {_compact(label) for label in LABELS[variety].values()} else name
+
+
+def honey_key(variety: str | None, raw: str | None) -> str | None:
+    """`honey_name` without case and spaces: part of what makes a price series, so that two different
+    honeys are never averaged into one price or compared as if they were the same."""
+    name = honey_name(variety, raw)
+    return _compact(name) if name else None
+
+
+def honey_label(variety: str, raw: str | None, lang: str = "it") -> str:
+    """The name to show: the source's own where the kind does not say which honey it is."""
+    return honey_name(variety, raw) or variety_label(variety, lang)
+
+
+def _compact(s: str) -> str:
+    return _norm(s).replace(" ", "")
+
+
 # USDA uses colour grades for bulk honey without a floral source.
 USDA_COLORS = ["water white", "extra white", "white", "extra light amber", "light amber", "amber", "dark amber", "dark"]
 

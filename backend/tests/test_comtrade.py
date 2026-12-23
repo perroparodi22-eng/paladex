@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from paladex.collectors import comtrade as ct
 from paladex.collectors.base import CollectorError
@@ -393,9 +393,39 @@ def test_same_day_rerelease_with_date_only_stamp_is_fetched(run_with_routes, ses
         assert trade(s, reporter_iso3="ITA", partner_iso3="ARG", frequency="A")[0].value == 7_680_000.0
 
 
+def test_rerelease_is_read_when_the_starter_data_brought_only_part_of_it(run_with_routes, session_factory,
+                                                                         small_panel, sent):
+    """An update of the program adds the series a computer lacks: one new partner of Italy 2025, just seen,
+    next to partners last seen before the re-release. The re-release must still be read."""
+    run_with_routes("un_comtrade", keyless_routes())
+    T = TradeFlowObservation
+    with session_factory() as s:
+        s.execute(update(T).values(last_seen_at=utcnow() - timedelta(days=40)))
+        s.execute(update(T).where(T.series_key == "0409|A|import|ITA|CHN|2025").values(last_seen_at=utcnow()))
+        s.commit()
+
+    def revise(doc):
+        for row in doc["data"]:
+            if row["partnerCode"] == 32:
+                row["primaryValue"] = row["cifvalue"] = 7_680_000.0
+
+    routes = rerelease_italy_2025(revise, when=utcnow() - timedelta(days=10))
+    assert run_with_routes("un_comtrade", routes)["revised"] == 2
+    with session_factory() as s:
+        assert trade(s, reporter_iso3="ITA", partner_iso3="ARG", frequency="A")[0].value == 7_680_000.0
+        # A figure corrected by a person keeps its own dates: it does not have the dataset read again for ever.
+        s.execute(update(T).where(T.series_key == "0409|A|import|ITA|ARG|2025", T.is_current.is_(True))
+                  .values(reliability="user", last_seen_at=utcnow() - timedelta(days=40)))
+        s.commit()
+    sent.clear()
+    run_with_routes("un_comtrade", routes)
+    assert data_calls(sent) == []
+
+
 @pytest.mark.parametrize("net_wgt,reason", [(800.0, "net weight 800 kg < 1,000 kg"), (None, "net weight not reported")])
 def test_unit_value_withdrawn_when_rerelease_no_longer_supports_it(run_with_routes, session_factory, small_panel,
-                                                                   net_wgt, reason):
+                                                                   caplog, net_wgt, reason):
+    caplog.set_level("INFO", logger="paladex.collectors")
     run_with_routes("un_comtrade", keyless_routes())
 
     def correct_weight(doc):
@@ -405,7 +435,8 @@ def test_unit_value_withdrawn_when_rerelease_no_longer_supports_it(run_with_rout
 
     res = run_with_routes("un_comtrade", rerelease_italy_2025(correct_weight))
     assert res["new"] == 0 and res["revised"] == 2, res        # trade row revised + unit value withdrawn
-    assert any("unit value withdrawn" in w and f"ARG 2025 ({reason})" in w for w in res["warnings"]), res["warnings"]
+    assert any("unit value withdrawn" in m and f"ARG 2025 ({reason})" in m for m in caplog.messages)
+    assert not any("withdrawn" in w for w in res["warnings"])      # a revision by the source, nothing is missing
     with session_factory() as s:
         t = trade(s, reporter_iso3="ITA", partner_iso3="ARG", frequency="A")
         assert len(t) == 1 and t[0].revision == 2 and t[0].net_weight_kg == net_wgt
@@ -416,7 +447,8 @@ def test_unit_value_withdrawn_when_rerelease_no_longer_supports_it(run_with_rout
 
 
 @pytest.mark.parametrize("truncated", [False, True])
-def test_partner_missing_from_rerelease_is_withdrawn(run_with_routes, session_factory, small_panel, truncated):
+def test_partner_missing_from_rerelease_is_withdrawn(run_with_routes, session_factory, small_panel, caplog, truncated):
+    caplog.set_level("INFO", logger="paladex.collectors")
     run_with_routes("un_comtrade", keyless_routes())
 
     def drop_china(doc):                       # China's flow reallocated away in the re-release
@@ -433,7 +465,7 @@ def test_partner_missing_from_rerelease_is_withdrawn(run_with_routes, session_fa
             assert any("row cap" in w for w in res["warnings"])
             return
         assert res["revised"] == 2, res        # CHN trade row + its unit value
-        assert any("no longer in the source's answer" in w and "CHN 2025" in w for w in res["warnings"]), res
+        assert any("no longer in the source's answer" in m and "CHN 2025" in m for m in caplog.messages)
         assert china == [] and china_uv == []
         assert len(trade(s, reporter_iso3="ITA", frequency="A")) == 12
         old = s.scalars(select(TradeFlowObservation).where(
@@ -441,12 +473,13 @@ def test_partner_missing_from_rerelease_is_withdrawn(run_with_routes, session_fa
         assert [(o.is_current, o.value) for o in old] == [(False, 2_640_000.0)]   # history kept
 
 
-def test_partner_remap_supersedes_old_series(run_with_routes, session_factory, small_panel, monkeypatch):
+def test_partner_remap_supersedes_old_series(run_with_routes, session_factory, small_panel, monkeypatch, caplog):
     """Without partnerAreas.json, a partner the local country table does not know (simulated here for the
     Falkland Islands, 238, partnerISO null in preview rows) is stored as 'M238'. When a later run maps it to
     FLK, the M238 series must not stay current next to it, or that trade is counted twice."""
     from paladex.reference import countries as ref_countries
 
+    caplog.set_level("INFO", logger="paladex.collectors")
     with monkeypatch.context() as m:
         m.delitem(ref_countries._BY_M49, 238)
         res1 = run_with_routes("un_comtrade", keyless_routes(**{REF: (500, b"Internal Server Error")}))
@@ -455,8 +488,8 @@ def test_partner_remap_supersedes_old_series(run_with_routes, session_factory, s
         assert [t.partner_iso3 for t in trade(s, reporter_iso3="ITA", frequency="A")
                 if t.extra["partner_code"] == 238] == ["M238"]
 
-    res2 = run_with_routes("un_comtrade", keyless_routes(), force=True)
-    assert any("partner 238 2025: M238 -> FLK" in w for w in res2["warnings"]), res2["warnings"]
+    run_with_routes("un_comtrade", keyless_routes(), force=True)
+    assert any("partner 238 2025: M238 -> FLK" in m for m in caplog.messages)
     with session_factory() as s:
         ita = trade(s, reporter_iso3="ITA", frequency="A", period_label="2025")
         assert [t.partner_iso3 for t in ita if t.extra["partner_code"] == 238] == ["FLK"]
@@ -635,13 +668,15 @@ def test_rejected_key_falls_back_to_keyless(run_with_routes, session_factory, sm
         assert len(trade(s)) == 25
 
 
-def test_unit_values_from_estimated_weights_are_withdrawn(run_with_routes, session_factory, small_panel, sent):
+def test_unit_values_from_estimated_weights_are_withdrawn(run_with_routes, session_factory, small_panel, caplog, sent):
     """Review 2026-11-05: UN Comtrade's monthly US imports carry weights that UNSD estimated from the value
     (isNetWgtEstimated), so every partner showed the same 'unit value' (2.9459 USD/kg in Aug 2026, India as
     well as Argentina). Such a figure is the estimation factor, not a price: none is derived any more, and
     one stored by an earlier version is withdrawn on the next run (kept in the history), even when the
     period itself is not fetched again."""
     from paladex.models import Source
+
+    caplog.set_level("INFO", logger="paladex.collectors")
 
     with session_factory() as s:
         src = s.scalars(select(Source).where(Source.key == "un_comtrade")).one()
@@ -655,8 +690,8 @@ def test_unit_values_from_estimated_weights_are_withdrawn(run_with_routes, sessi
         s.add(old)
         s.flush()
         old_id = old.id
-    res = run_with_routes("un_comtrade", keyless_routes())
-    assert any("estimated" in w and "withdrawn" in w for w in res["warnings"]), res["warnings"]
+    run_with_routes("un_comtrade", keyless_routes())
+    assert any("estimated" in m and "withdrawn" in m for m in caplog.messages)
     with session_factory() as s:
         row = s.get(PriceObservation, old_id)
         assert row is not None and row.is_current is False and row.price_value == 2.9459   # history kept

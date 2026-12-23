@@ -85,9 +85,10 @@ from urllib.parse import urljoin
 import httpx
 
 from ..enums import DataStatus, Reliability, SourceKind
-from ..models import utcnow
+from ..models import ProductionStat, utcnow
+from ..pages_first import step_by_step
 from .base import CollectContext, Collector, CollectorError, year_bounds
-from .production_official import _has_rows, _load_state, _norm, _parse_iso_datetime, _save_state, _warn_once
+from .production_official import _norm, _parse_iso_datetime
 
 log = logging.getLogger(__name__)
 
@@ -455,22 +456,22 @@ class EsMapaHoneyCollector(Collector):
     order = 72
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         with _mapa_client(ctx):
             page = ctx.fetch(ES_PAGE_URL, store=False)
             files = {y: u for y, u in find_es_files(page.text, page.url).items() if y >= ES_FIRST_YEAR}
-            have_rows = _has_rows(ctx)
+            have_rows = ctx.has_rows(ProductionStat)
             if not files:
                 if have_rows:
-                    _warn_once(ctx, state, "no_files", "MAPA: no 'Miel y cera' workbook is listed on the statistic's page "
-                                                       "any more; the figures already stored are kept")
-                    _save_state(ctx, state)
+                    ctx.warn_once(state, "no_files", "MAPA: no 'Miel y cera' workbook is listed on the statistic's page "
+                                                     "any more; the figures already stored are kept")
+                    ctx.save_state(state)
                     ctx.checkpoint()
                     return
                 raise CollectorError("MAPA: no 'Miel y cera' workbook on the statistic's page (page changed?); nothing stored")
             known: dict[str, str] = dict(state.get("files") or {})
             for gone in sorted(set(known) - {str(y) for y in files}):
-                _warn_once(ctx, state, f"gone:{gone}", f"MAPA: the {gone} workbook is no longer listed; its figures are kept")
+                ctx.warn_once(state, f"gone:{gone}", f"MAPA: the {gone} workbook is no longer listed; its figures are kept")
             full = ctx.force or not have_rows or _refresh_due(state, ES_FULL_REFRESH_DAYS)
             todo = [y for y in files if full or known.get(str(y)) != files[y]]
             if not todo:
@@ -485,16 +486,16 @@ class EsMapaHoneyCollector(Collector):
                 else:
                     wb = parse_es_workbook(doc.content, expected_year=year)
                     for msg in check_es_workbook(wb):
-                        _warn_once(ctx, state, f"sums:{url}:{msg}", f"MAPA: {msg}; the published total is stored as is")
+                        ctx.warn_once(state, f"sums:{url}:{msg}", f"MAPA: {msg}; the published total is stored as is")
                     self._store(ctx, wb, url, doc.raw_document_id, last_modified)
                 known[str(year)] = url
                 state["files"] = known
-                _save_state(ctx, state)
+                ctx.save_state(state)
                 ctx.checkpoint()
             if full:
                 state["pulled_at"] = utcnow().isoformat(timespec="seconds")
             state["latest_year"] = max(files)
-            _save_state(ctx, state)
+            ctx.save_state(state)
             ctx.checkpoint()
 
     def _store(self, ctx: CollectContext, wb: EsWorkbook, url: str, raw_id: int, last_modified: date | None) -> None:
@@ -663,7 +664,7 @@ class HuKshHoneyCollector(Collector):
 
     def collect(self, ctx: CollectContext) -> None:
         doc = ctx.fetch(KSH_TABLE_URL, title=f"KSH STADAT {KSH_TABLE_ID} (honey production)")
-        if doc.unchanged and _has_rows(ctx) and not ctx.force:
+        if doc.unchanged and ctx.has_rows(ProductionStat) and not ctx.force:
             log.info("[%s] KSH table unchanged", self.key)
             return
         table = parse_ksh_table(doc.text)
@@ -745,7 +746,7 @@ def pdf_page_words(content: bytes, pages: int = 3) -> list[list[dict[str, Any]]]
         with pdfplumber.open(io.BytesIO(content)) as pdf:
             return [[{k: w[k] for k in ("text", "x0", "x1", "top", "bottom")}
                      for w in page.extract_words(x_tolerance=1.5, keep_blank_chars=False)]
-                    for page in pdf.pages[:pages]]
+                    for page in step_by_step(pdf.pages[:pages])]
     except Exception as exc:  # noqa: BLE001 - pdfminer raises many types on a broken file
         raise CollectorError(f"MZH: the bulletin PDF cannot be read ({type(exc).__name__}: {exc}); nothing stored") from exc
 
@@ -941,18 +942,18 @@ class BgMzhHoneyCollector(Collector):
     order = 72
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         bulletins: list[MzhBulletin] = []
         for page in range(1, MZH_MAX_PAGES + 1):
             bulletins = find_mzh_bulletins(ctx.fetch(mzh_list_url(page), store=False).text)
             if bulletins:
                 break
-        have_rows = _has_rows(ctx)
+        have_rows = ctx.has_rows(ProductionStat)
         if not bulletins:
             if have_rows:
-                _warn_once(ctx, state, "no_bulletin", f"MZH: no beekeeping bulletin on the first {MZH_MAX_PAGES} pages of "
-                                                      "the livestock data list; the figures already stored are kept")
-                _save_state(ctx, state)
+                ctx.warn_once(state, "no_bulletin", f"MZH: no beekeeping bulletin on the first {MZH_MAX_PAGES} pages of "
+                                                    "the livestock data list; the figures already stored are kept")
+                ctx.save_state(state)
                 ctx.checkpoint()
                 return
             raise CollectorError(f"MZH: no beekeeping bulletin on the first {MZH_MAX_PAGES} pages of the livestock data "
@@ -971,11 +972,11 @@ class BgMzhHoneyCollector(Collector):
             if tables.year != b.year:
                 raise CollectorError(f"MZH: the bulletin listed for {b.year} is about {tables.year}; nothing stored")
             for msg in check_mzh(tables):
-                _warn_once(ctx, state, f"check:{b.url}:{msg}", f"MZH: {msg}; the published figures are stored as is")
+                ctx.warn_once(state, f"check:{b.url}:{msg}", f"MZH: {msg}; the published figures are stored as is")
             self._store(ctx, b, tables, pdf.raw_document_id)
             ctx.checkpoint()
         state.update({"url": newest.url, "year": newest.year, "pulled_at": utcnow().isoformat(timespec="seconds")})
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     def _store(self, ctx: CollectContext, b: MzhBulletin, t: MzhTables, raw_id: int) -> None:
@@ -1181,14 +1182,14 @@ class GrElstatHoneyCollector(Collector):
     order = 72
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         page = ctx.fetch(ELSTAT_PAGE_URL, store=False)
         links = find_elstat_tables(page.text)
         if "7c" not in links:
             raise CollectorError("ELSTAT: no table '7c. Production of other primary livestock by-products' on the SPK33 "
                                  "page (page changed?); nothing stored")
         signature = "|".join(links[k][0] for k in sorted(links))
-        have_rows = _has_rows(ctx)
+        have_rows = ctx.has_rows(ProductionStat)
         if have_rows and not ctx.force and not _refresh_due(state, ELSTAT_REFRESH_DAYS) and state.get("links") == signature:
             log.info("[%s] ELSTAT tables unchanged", self.key)
             return
@@ -1202,20 +1203,20 @@ class GrElstatHoneyCollector(Collector):
                 ctx.warn(f"ELSTAT: table 4 is for {hives.year}, table 7c for {honey.year}; beehives not stored this run")
                 hives = None
         else:
-            _warn_once(ctx, state, "no_table_4", "ELSTAT: no table '04. ... beehives' on the SPK33 page; honey only")
+            ctx.warn_once(state, "no_table_4", "ELSTAT: no table '04. ... beehives' on the SPK33 page; honey only")
         for table, what in ((honey, "honey"), (hives, "beehives")):
             if table is None:
                 continue
             s = sum(r.value for r in table.regions.values())
             if abs(s - table.national.value) > (0.01 if what == "honey" else 0.5):
-                _warn_once(ctx, state, f"sums:{table.title}",
-                           f"ELSTAT {table.year} {what}: the 13 regions add up to {s:,.3f}, Greece Total is "
-                           f"{table.national.value:,.3f}; the published total is stored as is")
+                ctx.warn_once(state, f"sums:{table.title}",
+                              f"ELSTAT {table.year} {what}: the 13 regions add up to {s:,.3f}, Greece Total is "
+                              f"{table.national.value:,.3f}; the published total is stored as is")
         self._store(ctx, honey, links["7c"][0], honey_doc.raw_document_id, metric="production")
         if hives is not None and hives_doc is not None:
             self._store(ctx, hives, links["04"][0], hives_doc.raw_document_id, metric="colonies")
         state.update({"links": signature, "year": honey.year, "pulled_at": utcnow().isoformat(timespec="seconds")})
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     def _store(self, ctx: CollectContext, t: GrTable, url: str, raw_id: int, *, metric: str) -> None:

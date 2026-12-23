@@ -10,7 +10,7 @@ import { LatestTable } from '@/components/prices/LatestTable'
 import { PriceChart } from '@/components/prices/PriceChart'
 import { RecordsTable } from '@/components/prices/RecordsTable'
 import type { LatestRow, ObservationsResponse, PriceSeries, SeriesIdentity, SeriesResponse } from '@/components/prices/types'
-import { disambiguateLabels } from '@/components/prices/utils'
+import { disambiguateLabels, seriesLabel, varyingDims } from '@/components/prices/utils'
 import { newQueryClient, render, text } from './helpers'
 
 const SOURCE = { key: 'usda_honey', name: 'USDA National Honey Report', publisher: 'USDA AMS', reliability: 'official' }
@@ -97,6 +97,17 @@ test('two series that would share a legend name get the terms that tell them apa
   assert.equal(out.b, same)
   assert.equal(out.c, 'Italia · Castagno')
   assert.equal(new Set([out.a, out.b]).size, 2)
+})
+
+test('two honeys one source lists under "other" are named in the legend', () => {
+  const cuneo = (raw: string[], variety = 'other') => ({ source: SOURCE, price_type: 'wholesale_bulk', origin_iso3: 'ITA', origin_label: null,
+    market_iso3: 'ITA', market_location: 'Cuneo', variety, variety_raw: raw, color_grade: null, terms: 'secchio da 25 kg', organic: false }) as SeriesIdentity
+  const series = [cuneo(['Rododendro']), cuneo(['Millefiori di Alta Montagna'])]
+  const fns = { country: () => 'Italia', variety: (k?: string | null, raw?: unknown) => [raw].flat()[0] as string ?? k ?? '', t: (k: string) => k }
+  assert.deepEqual(series.map((s) => seriesLabel(s, varyingDims(series), fns)), ['Italia · Rododendro', 'Italia · Millefiori di Alta Montagna'])
+  // two spellings of one honey, or two names of a kind that says enough, are not two honeys
+  assert.equal(varyingDims([cuneo(['Honey Dew'], 'honeydew'), cuneo(['Honeydew'], 'honeydew')]).variety, false)
+  assert.equal(varyingDims([cuneo(['Mixed Flower'], 'polyflora'), cuneo(['Polyfloral'], 'polyflora')]).variety, false)
 })
 
 test('a large view without every point: the legend keeps each series\' newest value', () => {

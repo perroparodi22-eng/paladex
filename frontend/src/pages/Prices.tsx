@@ -48,15 +48,15 @@ function FullPrices({ embedded = false }: { embedded?: boolean }) {
   // Price-type counts (independent of the other filters) decide the default type.
   const all = useQuery({ queryKey: ['prices', 'facets', 'all'], queryFn: () => api.get<FacetsResponse>('/prices/facets') })
   const typeCounts = useMemo(
-    () => Object.fromEntries((all.data?.price_types ?? []).map((p) => [p.key, p.count])) as Record<string, number>,
+    () => all.data && (Object.fromEntries(all.data.price_types.map((p) => [p.key, p.count])) as Record<string, number>),
     [all.data],
   )
   useEffect(() => {
-    if (!state.type && all.data) update({ type: PRICE_TYPE_ORDER.find((k) => (typeCounts[k] ?? 0) > 0) ?? 'wholesale_bulk' })
-  }, [state.type, all.data, typeCounts, update])
+    if (!state.type && typeCounts) update({ type: PRICE_TYPE_ORDER.find((k) => typeCounts[k] > 0) ?? 'wholesale_bulk' })
+  }, [state.type, typeCounts, update])
 
   const type = state.type
-  const hasType = Boolean(type && (typeCounts[type] ?? 0) > 0)
+  const hasType = Boolean(type && typeCounts?.[type])
 
   const facets = useQuery({
     queryKey: ['prices', 'facets', apiFilters],

@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { NavLink, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { useI18n } from '@/i18n'
 import { api } from '@/lib/api'
+import { useCollectStatus, useFollowCollection } from '@/lib/collect'
 import { fmtAgo } from '@/lib/format'
 import { isMirror } from '@/lib/mirror'
 import type { CollectState, SourceInfo } from '@/lib/types'
@@ -181,7 +182,7 @@ function LanguageSwitch() {
 }
 
 function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean }) {
-  const { t, lang } = useI18n()
+  const { t } = useI18n()
   const mirror = isMirror()   // read-only online copy: no search, no collection, no alerts
   const navigate = useNavigate()
   const location = useLocation()
@@ -200,27 +201,18 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
     }
   }, [])
 
-  const status = useQuery({
-    queryKey: ['collect-status'],
-    queryFn: () => api.get<CollectState>('/collect/status'),
-    refetchInterval: (query) => (query.state.data?.running ? 3000 : 30000),
-  })
+  const status = useCollectStatus()
+  useFollowCollection(status.data)
   const sources = useQuery({ queryKey: ['sources'], queryFn: () => api.get<{ sources: SourceInfo[] }>('/sources'), refetchInterval: 60000 })
   const settings = useQuery({ queryKey: ['settings'], queryFn: () => api.get<{ show_demo: boolean }>('/settings') })
 
   const running = status.data?.running ?? false
-  const [wasRunning, setWasRunning] = useState(false)
-  useEffect(() => {
-    if (wasRunning && !running) qc.invalidateQueries()   // new data arrived: refresh every view
-    setWasRunning(running)
-  }, [running, wasRunning, qc])
-
   const refresh = useMutation({
     mutationFn: () => api.post('/collect', {}),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['collect-status'] }),
   })
 
-  const lastCheck = sources.data?.sources.map((s) => s.last_run_at).filter(Boolean).sort().at(-1) ?? null
+  const lastCheck = sources.data && (sources.data.sources.map((s) => s.last_run_at).filter(Boolean).sort().at(-1) ?? null)
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -267,9 +259,7 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
           {!online && (
             <span className="flex items-center gap-1.5 text-sm text-warn" title={t('top.offline')}><WifiOff size={16} /> <span className="hidden sm:inline">{t('top.offline')}</span></span>
           )}
-          <span className="text-sm text-muted hidden md:inline">
-            {t('top.lastUpdate')}: <span className="text-charcoal-soft">{lastCheck ? fmtAgo(lastCheck, lang) : t('top.never')}</span>
-          </span>
+          <LastCheck state={status.data} lastCheck={lastCheck} />
           {!mirror && <AlertBell />}
           {!mirror && (
             <button className="btn-primary max-sm:!px-3" onClick={() => refresh.mutate()} disabled={running || refresh.isPending || !online}
@@ -282,6 +272,27 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
       </div>
       {!mirror && <FirstRunBanner status={status.data} />}
     </div>
+  )
+}
+
+/** "Aggiornamento: 34 di 242 fonti" while sources are being read, then "Ultimo controllo: 5 minuti fa";
+ *  when some sources were not read lately (the app was open for a short time), how many were.
+ *  `lastCheck` undefined: not known yet, so nothing is said; null: never. */
+export function LastCheck({ state, lastCheck }: { state: CollectState | undefined; lastCheck: string | null | undefined }) {
+  const { t, lang } = useI18n()
+  const c = state?.coverage
+  if (!state?.running && lastCheck === undefined) return null
+  return (
+    <span className="text-sm text-muted hidden md:inline">
+      {state?.running && state.total > 1 ? t('top.progress', { done: state.done, total: state.total }) : (
+        <>
+          {t('top.lastUpdate')}: <span className="text-charcoal-soft">{lastCheck ? fmtAgo(lastCheck, lang) : t('top.never')}</span>
+          {c && lastCheck && c.read < c.sources && (
+            <span title={t('top.coverageHint', { ...c })}> · {t('top.coverage', { ...c })}</span>
+          )}
+        </>
+      )}
+    </span>
   )
 }
 

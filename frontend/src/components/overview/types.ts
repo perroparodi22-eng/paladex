@@ -20,7 +20,7 @@ export interface StatusBlock {
   collection_running: boolean
   never_collected: boolean
   sources: {
-    key: string; name: string; publisher: string | null; category: string; freshness: Freshness
+    key: string; name: string; name_en: string | null; publisher: string | null; category: string; freshness: Freshness
     last_run_status: string | null; last_run_at: string | null; latest_published_at: string | null
   }[]
   link: string

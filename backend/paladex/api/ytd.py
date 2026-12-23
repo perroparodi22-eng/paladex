@@ -21,6 +21,9 @@ pages lead with this fresher period; the rules keep it comparable:
   twelve months is a full year (the annual figures show it): neither is presented as "so far".
 * **One source per figure**: among the sources of a reporter, a comparable figure first, then the
   newest month, then the reporter's own official statistics, reliability and the usual preference.
+* **One year per list** (`leaders_ytd`, the overview): every country listed is on the same year, last
+  year in full included. In January the list would otherwise lose each country that publishes its
+  December, and in February show only the first one to publish its January.
 
 Every figure carries its provenance (source, months, publication, status) like the annual totals.
 """
@@ -55,6 +58,8 @@ from .trade import (
 # (about six weeks, revised monthly): a last month older than this is not "the year so far" any more.
 MAX_LAG_MONTHS = 6
 MIRROR_ROWS = 8
+# The overview's list moves to a new year once this many countries have published, importers and exporters
+LEADERS_MIN = 3
 
 
 def _r(v: float | None, n: int = 2) -> float | None:
@@ -128,18 +133,20 @@ def _merge(aggs: list[Agg]) -> Agg:
     return out
 
 
-def compute(counted: dict[date, Agg], today: date, *, summed_from_partners: bool = False,
+def compute(counted: dict[date, Agg], today: date, *, year: int | None = None, summed_from_partners: bool = False,
             excluded: dict[date, str] | None = None) -> Ytd | None:
-    """Year-to-date figure from the months that count (see the module rules), or None."""
+    """Year-to-date figure from the months that count (see the module rules), or None. The newest year
+    unless it is complete, or the `year` asked for, complete or not."""
     by_year: dict[int, dict[int, Agg]] = defaultdict(dict)
     for ps, agg in counted.items():
         by_year[ps.year][ps.month] = agg
     if not by_year:
         return None
-    year = max(by_year)
-    cur = by_year[year]
-    if len(cur) >= 12:
-        return None          # a full year: the annual figures are the freshest
+    if year is None:
+        year = max(by_year)
+        if len(by_year[year]) >= 12:
+            return None      # a full year: the annual figures are the freshest
+    cur = by_year.get(year, {})
     m = 0
     while m + 1 in cur:
         m += 1
@@ -209,10 +216,9 @@ def serialize(ctx: Ctx, y: Ytd, sid: int) -> dict:
 
 def _choice_key(ctx: Ctx, reporter: str, sid: int, y: Ytd) -> tuple:
     src = ctx.source(sid)
-    national = bool(src and src.country_iso3 == reporter and src.reliability == "official")
     rel = RELIABILITY_ORDER.index(src.reliability) if src and src.reliability in RELIABILITY_ORDER else len(RELIABILITY_ORDER)
     pref = SOURCE_PREFERENCE.index(src.key) if src and src.key in SOURCE_PREFERENCE else len(SOURCE_PREFERENCE)
-    return (y.comparable, y.year, y.month_to, national, -rel, -pref)
+    return (y.comparable, y.year, y.month_to, ctx.own_statistics(reporter, sid), -rel, -pref)
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +260,20 @@ def _load_partner_months(ctx: Ctx, partner: str, declared_flow: str, since: date
 # ---------------------------------------------------------------------------
 
 
+def _figure(ctx: Ctx, reporter: str, flow: str, months: dict[int, Months], year: int | None = None) -> dict | None:
+    """The reporter's figure from the best of its sources (source -> months), or None."""
+    found = []
+    for sid, m in months.items():
+        counted, summed, excluded = m.counted()
+        y = compute(counted, ctx.today, year=year, summed_from_partners=summed, excluded=excluded)
+        if y is not None:
+            found.append((_choice_key(ctx, reporter, sid, y), y, sid))
+    if not found:
+        return None
+    _, y, sid = max(found, key=lambda f: f[0])
+    return {"iso3": reporter, **ctx.names(reporter), "flow": flow, **serialize(ctx, y, sid)}
+
+
 def reporter_ytd(ctx: Ctx, reporter: str, flow: str) -> dict:
     """The reporter's own year-to-date figure for one flow (one source), or why there is none.
 
@@ -263,34 +283,21 @@ def reporter_ytd(ctx: Ctx, reporter: str, flow: str) -> dict:
     months = {sid: m for (rep, f, sid), m in reporter_months(ctx).items() if rep == reporter and f == flow}
     if not months:
         return {"status": "no_monthly", "figure": None, "last_month": None}
-    best, best_key = None, None
-    last_month: date | None = None
-    full_year = False
-    for sid, m in months.items():
-        counted, summed, excluded = m.counted()
-        if counted:
-            newest = max(counted)
-            if last_month is None or newest > last_month:
-                last_month = newest
-                full_year = sum(1 for ps in counted if ps.year == newest.year) >= 12
-        y = compute(counted, ctx.today, summed_from_partners=summed, excluded=excluded)
-        if y is None:
-            continue
-        k = _choice_key(ctx, reporter, sid, y)
-        if best_key is None or k > best_key:
-            best, best_key = (y, sid), k
-    lm = f"{last_month.year}-{last_month.month:02d}" if last_month else None
-    if best is None:
-        if last_month is not None and last_month < _min_last_month(ctx.today):
-            status = "stale"
-        elif full_year:
-            status = "full_year"
-        else:
-            status = "incomplete"
-        return {"status": status, "figure": None, "last_month": lm}
-    y, sid = best
-    return {"status": "ok", "figure": {"iso3": reporter, **ctx.names(reporter), "flow": flow,
-                                        **serialize(ctx, y, sid)}, "last_month": lm}
+    counted = [c for m in months.values() if (c := m.counted()[0])]
+    last_month = max((max(c) for c in counted), default=None)
+    figure = _figure(ctx, reporter, flow, months)
+    if figure is not None:
+        status = "ok"
+    elif last_month is None:
+        status = "incomplete"
+    elif last_month < _min_last_month(ctx.today):
+        status = "stale"
+    elif any(max(c) == last_month and sum(ps.year == last_month.year for ps in c) >= 12 for c in counted):
+        status = "full_year"
+    else:
+        status = "incomplete"
+    return {"status": status, "figure": figure,
+            "last_month": f"{last_month.year}-{last_month.month:02d}" if last_month else None}
 
 
 def mirror_ytd(ctx: Ctx, iso3: str, flow: str, limit: int = MIRROR_ROWS) -> dict | None:
@@ -328,23 +335,38 @@ def mirror_ytd(ctx: Ctx, iso3: str, flow: str, limit: int = MIRROR_ROWS) -> dict
     return {"declared_flow": declared_flow, "rows": rows[:limit], "count": len(rows)}
 
 
-def leaders_ytd(ctx: Ctx, flow: str, limit: int = 6) -> dict | None:
-    """Reporting COUNTRIES with a year-to-date figure for one flow (each its own source and months),
-    for the overview. Only the newest year is listed; the EU aggregates are left out (they contain
-    their members: the list is of countries, as the annual ranking)."""
-    reporters = sorted({rep for (rep, f, _) in reporter_months(ctx) if f == flow
-                        and rep not in AGGREGATE_REPORTERS and ctx.is_country(rep)})
-    rows = [r["figure"] for rep in reporters if (r := reporter_ytd(ctx, rep, flow))["figure"]]
-    if not rows:
-        return None
-    year = max(r["year"] for r in rows)
-    rows = [r for r in rows if r["year"] == year]
-    rows.sort(key=lambda r: -(r["net_weight_kg"] or 0))
-    return {
-        "year": year, "prev_year": year - 1, "flow": flow, "rows": rows[:limit], "count": len(rows),
-        "is_demo": any(r["is_demo"] for r in rows[:limit]),
-        "sources": sources_used(ctx, rows[:limit]),
-    }
+def leaders_ytd(ctx: Ctx, limit: int = 6) -> dict[str, dict]:
+    """The overview's lists, per flow: reporting COUNTRIES with their figure for the year so far, each
+    from its own source and months. The EU aggregates are left out (they contain their members: the
+    list is of countries, as the annual ranking). Both lists are on the same year: the newest one for
+    which enough countries have published on both sides, else the one with the most countries."""
+    by_side: dict[tuple[str, str], dict[int, Months]] = defaultdict(dict)
+    for (reporter, flow, sid), m in reporter_months(ctx).items():
+        if reporter not in AGGREGATE_REPORTERS and ctx.is_country(reporter):
+            by_side[(flow, reporter)][sid] = m
+
+    found: dict[int, dict[str, list[dict]]] = {}
+    for year in (ctx.today.year, ctx.today.year - 1):
+        found[year] = {"import": [], "export": []}
+        for (flow, reporter), months in sorted(by_side.items(), key=lambda kv: kv[0]):
+            if row := _figure(ctx, reporter, flow, months, year):
+                found[year][flow].append(row)
+        if all(len(rows) >= LEADERS_MIN for rows in found[year].values()):
+            break
+    else:
+        year = max(found, key=lambda y: (sum(map(len, found[y].values())), y))
+
+    out = {}
+    for flow, rows in found[year].items():
+        if not rows:
+            continue
+        rows.sort(key=lambda r: -(r["net_weight_kg"] or 0))
+        out[flow] = {
+            "year": year, "prev_year": year - 1, "is_current_year": year == ctx.today.year, "flow": flow,
+            "rows": rows[:limit], "count": len(rows), "is_demo": any(r["is_demo"] for r in rows[:limit]),
+            "sources": sources_used(ctx, rows[:limit]),
+        }
+    return out
 
 
-__all__ = ["MAX_LAG_MONTHS", "Months", "Ytd", "compute", "leaders_ytd", "mirror_ytd", "reporter_ytd"]
+__all__ = ["LEADERS_MIN", "MAX_LAG_MONTHS", "Months", "Ytd", "compute", "leaders_ytd", "mirror_ytd", "reporter_ytd"]

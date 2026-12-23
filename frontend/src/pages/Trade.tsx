@@ -33,6 +33,7 @@ export default function Trade() {
   })
   const imp = useQuery(leaders('import', 'declared'))
   const exp = useQuery(leaders('export', expBasis))
+  const charted = chartFlow === 'import' ? imp : exp
 
   const years = (f?.years ?? []).filter((y) => y.import_complete + y.export_complete > 0 || y.year === year)
   const yearEntry = f?.years.find((y) => y.year === year)
@@ -101,7 +102,7 @@ export default function Trade() {
           </div>
 
           <div className="mb-5">
-            <LeadersChart flow={chartFlow} onFlow={setChartFlow} data={chartFlow === 'import' ? imp.data : exp.data} metric={metric} year={year} />
+            <LeadersChart flow={chartFlow} onFlow={setChartFlow} data={charted.data} isLoading={charted.isLoading} metric={metric} year={year} />
           </div>
 
           <div className="mb-5">

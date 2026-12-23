@@ -87,11 +87,11 @@ def add_trade(db, src: Source, reporter: str, partner: str, year: int, kg: float
 
 def add_news(db, src: Source, title: str, *, hours_ago: float = 12, relevance: int = 80, countries=None,
              language: str = "en", title_it: str | None = None, summary_it: str | None = None,
-             duplicate_of: int | None = None, is_demo: bool = False) -> NewsArticle:
+             duplicate_of: int | None = None, is_demo: bool = False, topics=None) -> NewsArticle:
     url = f"https://news.example.org/{abs(hash(title))}"
     a = NewsArticle(source_id=src.id, url=url, canonical_url=url, title=title, title_norm=title.lower(),
                     publisher="Honey Times", language=language, published_at=utcnow() - timedelta(hours=hours_ago),
-                    countries=countries or [], relevance_score=relevance, title_it=title_it, summary_it=summary_it,
+                    countries=countries or [], topics=topics, relevance_score=relevance, title_it=title_it, summary_it=summary_it,
                     ai_processed_at=utcnow() if (title_it or summary_it) else None,
                     duplicate_of_id=duplicate_of, is_demo=is_demo)
     db.add(a)
@@ -526,6 +526,26 @@ def test_price_tiles_prefer_wholesale_and_label_other_types(api, db):
     assert ita["currency"] == "EUR" and ita["usd_per_kg"] is None and ita["mom_pct"] == pytest.approx(4.44, abs=0.01)
 
 
+def test_one_story_told_by_three_papers_is_one_line(api, db):
+    """23 Dec 2026: Moldova's 700 tonnes for Italy, reported by three papers in three wordings, took two of the
+    summary's three lines and three of the eight in the news box."""
+    src = make_source(db, "t_news", "news")
+    for i, title in enumerate(("Republica Moldova va exporta 700 de tone de miere în Italia până în aprilie 2027",
+                               "Miere moldovenească pentru piața italiană: două companii și-au unit forțele",
+                               "Două companii din Moldova vor livra 710 tone de miere în Italia")):
+        add_news(db, src, title, hours_ago=10 + i, relevance=90, countries=["MDA", "ITA"] if i else ["ITA", "MDA"], topics=["trade"])
+    add_news(db, src, "Moldova şi Italia: premiu pentru un apicultor", hours_ago=14, relevance=85, countries=["MDA", "ITA"], topics=["companies"])
+    add_news(db, src, "India's honey exports grow", hours_ago=20, relevance=80, countries=["IND"], topics=["trade"])
+    add_news(db, src, "Beekeepers of Kerala ask for a floor price", hours_ago=21, relevance=70, countries=["IND"], topics=["trade"])
+    db.commit()
+    data = get(api)
+    assert [b["text"] for b in data["briefing"]["bullets"] if b["kind"] == "news"] == [
+        "Republica Moldova va exporta 700 de tone de miere în Italia până în aprilie 2027",
+        "Moldova şi Italia: premiu pentru un apicultor", "India's honey exports grow"]
+    assert [n["title"][:20] for n in data["news"]["items"]] == [
+        "Republica Moldova va", "Moldova şi Italia: p", "India's honey export", "Beekeepers of Kerala"]
+
+
 def test_old_trade_figures_are_not_briefing_news(api, db):
     src = make_source(db, "t_trade", "trade")
     y = TODAY.year - 1
@@ -608,7 +628,7 @@ def test_two_packagings_of_one_variety_are_two_series_not_a_price_move(api, db):
 def test_two_honeys_of_one_variety_bucket_are_never_a_price_move(api, db):
     """Review 2026-11-05: CCIAA Cuneo lists 'Millefiori di Alta Montagna' (6.75) and 'Rododendro' (8.00) both as
     variety 'other', flat for months. The briefing said 'Italy · Other — up 18.5% month on month' (8.00 against
-    6.75: two different honeys). Changes and the sparkline follow the source's own variety text."""
+    6.75: two different honeys). Each is a price series of its own, called by the name the source gives it."""
     cuneo = make_source(db, "t_cuneo", "prices", publisher="CCIAA Cuneo")
     terms = "secchio da 25 kg; franco partenza dal magazzino; IVA compresa"
     for months_back in (3, 2, 1):
@@ -625,12 +645,33 @@ def test_two_honeys_of_one_variety_bucket_are_never_a_price_move(api, db):
                 data_status="published", reliability=cuneo.reliability)
     db.commit()
     d = get(api, "en")
-    tile = next(t for t in d["prices"]["items"] if t["origin_iso3"] == "ITA")
-    assert tile["variety_raw"] == "Rododendro" and tile["price_per_kg"] == 8.0
-    assert tile["mom_pct"] == 0.0
-    assert [p["value"] for p in tile["spark"]] == [8.0, 8.0, 8.0]          # no zig-zag between the two honeys
+    tiles = {t["variety_raw"]: t for t in d["prices"]["items"] if t["origin_iso3"] == "ITA"}
+    assert {raw: t["price_per_kg"] for raw, t in tiles.items()} == {"Millefiori di Alta Montagna": 6.75, "Rododendro": 8.0}
+    for raw, tile in tiles.items():
+        assert tile["label"] == f"Italy · {raw}" and tile["mom_pct"] == 0.0
+        assert [p["value"] for p in tile["spark"]] == [tile["price_per_kg"]] * 3      # no zig-zag between the two honeys
     assert all(b["kind"] != "price" for b in d["briefing"]["bullets"])
     assert all(c["components"]["price_mom_pct"] in (None, 0.0) for c in d["countries"]["items"])
+
+
+def test_one_honey_written_in_two_ways_is_one_series(api, db):
+    """USDA prints 'Honey Dew' and 'Honeydew', 'Wild Flower' and 'Wildflower', from one issue to the next."""
+    usda = make_source(db, "t_usda", "prices")
+    for variety, spellings in (("honeydew", ("Honey Dew", "Honeydew")), ("polyflora", ("Wild Flower", "Wildflower"))):
+        for months_back, raw, v in ((2, spellings[0], 2.0), (1, spellings[1], 2.5)):
+            start = month_start(months_back)
+            _, end = month_bounds(start.year, start.month)
+            ingest.record(
+                db, PriceObservation, source_id=usda.id, series_key=f"{variety}|{start:%Y-%m}",
+                price_type="wholesale_bulk", origin_iso3="ARG", origin_label="Argentina", market_iso3="USA",
+                variety=variety, variety_raw=raw, price_value=v, currency="USD", unit="kg", price_per_kg=v,
+                usd_per_kg=v, eur_per_kg=v, period_start=start, period_end=end, period_label=f"{start:%Y-%m}",
+                frequency="M", published_at=end + timedelta(days=10), source_url="https://example.org/report.pdf",
+                data_status="published", reliability=usda.reliability)
+    db.commit()
+    tiles = get(api, "en")["prices"]["items"]
+    assert sorted((t["variety"], t["price_per_kg"], t["mom_pct"]) for t in tiles) == [
+        ("honeydew", 2.5, 25.0), ("polyflora", 2.5, 25.0)]
 
 
 def test_annual_row_is_not_a_point_of_the_monthly_series(api, db):

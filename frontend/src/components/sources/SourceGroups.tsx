@@ -6,9 +6,10 @@ import { ChevronDown, ExternalLink, Loader2, RefreshCw } from 'lucide-react'
 import { Badge, FreshnessBadge, ReliabilityBadge } from '@/components/ui'
 import { expectedUpdate, useI18n } from '@/i18n'
 import { fmtAgo, fmtDate, fmtDateTime, fmtNumber, fmtPeriod } from '@/lib/format'
+import { sourceTurn } from '@/lib/collect'
 import { sourceName } from '@/lib/meta'
 import { isMirror } from '@/lib/mirror'
-import type { Lang, SourceInfo } from '@/lib/types'
+import type { CollectState, Lang, SourceInfo } from '@/lib/types'
 import { asUtc, errorKey, runTone } from './explain'
 import { KeyHelp } from './KeyHelp'
 import { RunHistory } from './RunHistory'
@@ -27,8 +28,7 @@ export interface RowState {
   expanded: Set<string>
   toggleExpanded: (key: string) => void
   highlighted: string | null
-  runningKeys: string[] | null   // keys of the collection in progress (null = all)
-  collectRunning: boolean
+  collect: CollectState | undefined
   pendingKey: string | null
   onUpdate: (s: SourceInfo) => void
   onToggle: (s: SourceInfo, enabled: boolean) => void
@@ -95,7 +95,7 @@ function SourceRow({ s, state }: { s: SourceInfo; state: RowState }) {
   const { t, lang } = useI18n()
   const manual = s.kind === 'manual'
   const expanded = state.expanded.has(s.key)
-  const isRunning = state.collectRunning && (state.runningKeys === null || state.runningKeys.includes(s.key))
+  const turn = sourceTurn(s, state.collect)
   const counts = COUNT_KEYS.filter((k) => (s.counts?.[k] ?? 0) > 0)
     .map((k) => (s.counts[k] === 1 ? t(`sources.row.countOne.${k}`) : t(`sources.row.counts.${k}`, { n: fmtNumber(s.counts[k], lang) })))
   const keyInfo = s.requires_key ? state.keyInfo(s.requires_key) : undefined
@@ -148,7 +148,7 @@ function SourceRow({ s, state }: { s: SourceInfo; state: RowState }) {
         {/* last check */}
         <div className="min-w-0">
           <div className="eyebrow mb-1 xl:hidden">{t('sources.col.check')}</div>
-          {manual ? <div className="text-muted">—</div> : isRunning ? (
+          {manual ? <div className="text-muted">—</div> : turn === 'reading' ? (
             <div className="flex items-center gap-1.5 text-forest-800 text-[0.95rem]"><Loader2 size={15} className="animate-spin" /> {t('sources.row.updating')}</div>
           ) : s.last_run_at ? (
             <>
@@ -169,10 +169,10 @@ function SourceRow({ s, state }: { s: SourceInfo; state: RowState }) {
             <button
               className="btn-secondary !py-1.5 !px-3 justify-center xl:w-full"
               onClick={() => state.onUpdate(s)}
-              disabled={!s.enabled || state.collectRunning || state.pendingKey === s.key}
+              disabled={!s.enabled || state.collect?.running || state.pendingKey === s.key}
             >
-              <RefreshCw size={15} className={clsx(isRunning && 'animate-spin')} />
-              {isRunning ? t('sources.row.updating') : t('sources.row.updateNow')}
+              <RefreshCw size={15} className={clsx(turn === 'reading' && 'animate-spin')} />
+              {t(turn === 'reading' ? 'sources.row.updating' : turn === 'waiting' ? 'sources.row.waiting' : 'sources.row.updateNow')}
             </button>
             <div className="flex items-center justify-between gap-4 xl:w-full">
               <Switch checked={s.enabled} onChange={(v) => state.onToggle(s, v)} label={s.enabled ? t('sources.row.enabled') : t('sources.row.disabled')} />

@@ -223,7 +223,7 @@ export function PriceArchive() {
         : (
           <>
             <Panel
-              eyebrow={`${priceType(s.price_type)} · ${country(s.origin_iso3)} · ${variety(s.variety)}`}
+              eyebrow={`${priceType(s.price_type)} · ${country(s.origin_iso3)} · ${variety(s.variety, s.variety_raw)}`}
               title={s.overlay ? t('archive.p.chartTitle', { y: s.overlay.latest_year }) : t('archive.p.yearsTitle')}
               actions={<FreshnessBadge status={s.freshness.status} ageDays={s.freshness.age_days} />}
               footer={<SourceLine p={{ source: s.source, published_at: s.published_at, collected_at: s.collected_at, source_url: s.source_url, is_demo: s.is_demo }} />}

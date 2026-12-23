@@ -165,7 +165,7 @@ export default function Assistant() {
               <Suggestions compact onPick={ask} disabled={pending} />
             </Panel>
           )}
-          <HistoryPanel items={history.data?.items ?? []} onOpen={openHistory} onClear={clearHistory} busy={clearing} />
+          <HistoryPanel items={history.data?.items} onOpen={openHistory} onClear={clearHistory} busy={clearing} />
           {status.data && <BriefingPanel status={status.data} briefing={briefing.data} />}
         </aside>
       </div>

@@ -107,7 +107,7 @@ export function RecordsTable({ filters, from, ccy, unit }: {
                 const conv = rowValuePerKg(r, ccy)
                 const figure: FigureRef | null = r.is_demo ? null : {
                   table: 'price_observations', row_id: r.id, value: r.price_value, unit: r.unit, currency: r.currency,
-                  label: `${r.origin_iso3 ? country(r.origin_iso3) : r.origin_label ?? ''} · ${variety(r.variety)}${r.color_grade ? ` · ${colorLabel(r.color_grade, t)}` : ''} · ${fmtPeriodLabel(r.period_label, lang)}`,
+                  label: `${r.origin_iso3 ? country(r.origin_iso3) : r.origin_label ?? ''} · ${variety(r.variety, r.variety_raw)}${r.color_grade ? ` · ${colorLabel(r.color_grade, t)}` : ''} · ${fmtPeriodLabel(r.period_label, lang)}`,
                   country_iso3: r.origin_iso3, period_label: r.period_label,
                 }
                 const status = (
@@ -126,7 +126,7 @@ export function RecordsTable({ filters, from, ccy, unit }: {
                     <td className="num whitespace-nowrap">{fmtPeriodLabel(r.period_label, lang)}</td>
                     <td className="whitespace-nowrap" title={r.origin_label ?? undefined}>{r.origin_iso3 ? country(r.origin_iso3) : r.origin_label || '—'}</td>
                     <td className="min-w-[6rem] xl:min-w-[8rem]" title={r.variety_raw ?? undefined}>
-                      {variety(r.variety)}{r.organic && <span className="text-muted"> · {t('prices.organic')}</span>}
+                      {variety(r.variety, r.variety_raw)}{r.organic && <span className="text-muted"> · {t('prices.organic')}</span>}
                       {anyColour && r.color_grade && <span className="xl:hidden block text-[0.8rem] text-charcoal-soft">{colorLabel(r.color_grade, t)}</span>}
                     </td>
                     {anyColour && <td className={clsx(FULL, 'whitespace-nowrap text-charcoal-soft')}>{r.color_grade ? colorLabel(r.color_grade, t) : '—'}</td>}

@@ -109,6 +109,8 @@ export interface Discrepancy {
   price_type: string
   origin_iso3: string | null
   variety: string
+  /** the honey's own name, where the kind does not say which one it is */
+  variety_raw?: string | null
   market_iso3: string | null
   period_label: string
   currency: string
@@ -174,6 +176,7 @@ export interface CompareComponent {
   series_id: string
   origin_iso3: string | null
   variety: string
+  variety_raw?: string[]
   color_grade: string | null
   terms: string | null
   organic: boolean

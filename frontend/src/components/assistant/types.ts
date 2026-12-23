@@ -65,7 +65,7 @@ export interface Understood {
   llm_entities: boolean
 }
 
-export interface HowToEnable { file: string; lines: string[]; alternative: string[]; text: string }
+export interface HowToEnable { lines: string[]; text: string }
 
 export interface AnswerChecks {
   sentences: number

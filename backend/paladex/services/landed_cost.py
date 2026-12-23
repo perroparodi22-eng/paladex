@@ -43,6 +43,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import PriceObservation, Source, SupplierQuote, TariffMeasure
+from ..reference.countries import EU_MEMBERS
 from .fx import rate_per_eur
 from .tariffs import (
     AD_CASE_BY_ORIGIN,
@@ -464,12 +465,6 @@ def _per_kg(amount: float, basis: str, qty: float | None, container_kg: float) -
     return None, {"basis": basis}
 
 
-def _eu_members() -> frozenset[str]:
-    from ..api.prices import EU27_MEMBERS
-
-    return EU27_MEMBERS
-
-
 def calculate(session: Session, q: QuoteInput, *, fx_mode: str = "received", today: date | None = None,
               container_kg: float = CONTAINER_KG, drum_kg: float = DRUM_KG, ctx: Context | None = None) -> dict:
     """Landed cost of one quote. See the module docstring for the rules."""
@@ -618,7 +613,7 @@ def calculate(session: Session, q: QuoteInput, *, fx_mode: str = "received", tod
     # --- duty ------------------------------------------------------------------------------------
     plan = _eu_plan(ctx, q, today) if jurisdiction == "EU" else _us_plan(ctx, q, today)
     domestic = (jurisdiction == "US" and q.origin_iso3 == "USA") or \
-        (jurisdiction == "EU" and q.origin_iso3 in _eu_members())
+        (jurisdiction == "EU" and q.origin_iso3 in EU_MEMBERS)
     stack_amt = ZERO
     stack_ok = True
     for m in plan.stack:
@@ -859,7 +854,7 @@ def market_reference(session: Session, origin_iso3: str, variety: str, today: da
         return [srcs[k].id for k in REFERENCE_SOURCES[block] if k in srcs]
 
     eu_rows: list[dict] = []
-    if origin_iso3 not in _eu_members():
+    if origin_iso3 not in EU_MEMBERS:
         for market in ("ITA", "EU27"):
             for r in _latest(session, [P.source_id.in_(ids("eu_import")), P.price_type == "import_unit_value",
                                        P.origin_iso3 == origin_iso3, P.market_iso3 == market,
@@ -891,7 +886,7 @@ def market_reference(session: Session, origin_iso3: str, variety: str, today: da
         "variety": variety,
         "blocks": [
             {"key": "eu_import", "price_type": "import_unit_value", "rows": eu_rows,
-             "not_applicable": origin_iso3 in _eu_members(), "min_volume_kg": MIN_BULK_UNIT_VALUE_KG},
+             "not_applicable": origin_iso3 in EU_MEMBERS, "min_volume_kg": MIN_BULK_UNIT_VALUE_KG},
             {"key": "us_importer", "price_type": "wholesale_bulk", "rows": us_rows, "variety_match": match,
              "not_applicable": origin_iso3 == "USA"},
             {"key": "it_wholesale", "price_type": "wholesale_bulk", "rows": it_rows, "not_applicable": False,

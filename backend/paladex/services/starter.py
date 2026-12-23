@@ -1,7 +1,7 @@
 """Starter data: real, already-collected official data shipped with the application.
 
 Without it a fresh installation opens on empty pages while the first collection from every
-official source runs (30-40 minutes). The project therefore ships a compressed snapshot of a
+official source runs (about 20 minutes). The project therefore ships a compressed snapshot of a
 real database built from a normal collection (``starter/paladex-starter.sqlite3.xz`` and its
 description ``starter/paladex-starter.json``). ``python -m paladex serve`` merges it into the
 local database once per snapshot version, before the server starts:
@@ -9,12 +9,14 @@ local database once per snapshot version, before the server starts:
 * only data is copied, with its complete original provenance: source, link, publication date,
   period, status, reliability and the original ``collected_at`` (when the figure was really
   collected). Nothing is re-dated and nothing is invented;
-* local data always wins: an observation series the local database already holds is left
-  untouched; a series it does not hold is copied whole, revision history included (the
-  ``supersedes_id`` chain is remapped);
+* the newest reading wins: an observation series this computer does not hold is copied whole,
+  revision history included (the ``supersedes_id`` chain is remapped); one it holds keeps its own
+  figure, unless the snapshot read another one after this computer last saw its own: then that one
+  becomes the next revision, exactly as a collection would write it. A person's correction stays;
 * exchange rates, reports, regulations and news are added only when missing (their unique keys);
 * nothing user-specific is ever in the snapshot (no supplier quotes, alert rules, briefings,
-  settings, collection runs, demo rows) and nothing local is ever deleted or overwritten;
+  settings, collection runs, demo rows) and nothing local is ever deleted (a revised figure
+  stays in the history);
 * the scheduler's start-up collection then checks every source again from this computer:
   identical figures are recognised as unchanged (``services.ingest.record``), new or revised
   figures are added as usual, so the starter data is refreshed in place within the first run.
@@ -147,6 +149,10 @@ def build(src_db: Path, out_xz: Path) -> dict:
             dst.execute(f'DELETE FROM "{t}" WHERE is_demo = 1')
             if "raw_document_id" in _columns(dst, t):
                 dst.execute(f'UPDATE "{t}" SET raw_document_id = NULL')   # raw files are not shipped
+        # A link to a report's kept copy holds a number of this database: the publisher's address travels.
+        dst.execute("UPDATE price_observations SET source_url = (SELECT r.url FROM reports r WHERE "
+                    "'/api/reports/' || r.id || '/file' = price_observations.source_url) "
+                    "WHERE source_url LIKE '/api/reports/%'")
         dst.execute("UPDATE news_articles SET duplicate_of_id = NULL "
                     "WHERE duplicate_of_id IS NOT NULL AND duplicate_of_id NOT IN (SELECT id FROM news_articles)")
         dst.execute("UPDATE sources SET " + ", ".join(f"{c} = NULL" for c in SOURCE_RUN_FIELDS))
@@ -248,6 +254,7 @@ def import_snapshot(xz: Path, meta: dict) -> dict:
         "data_collected_until": meta.get("data_collected_until"),
         "imported_at": _utcnow_iso(),
         "inserted": stats["inserted"],
+        "revised": stats["revised"],
         "kept_local": stats["kept_local"],
         "skipped": stats["skipped"],
     }
@@ -264,6 +271,7 @@ def import_snapshot(xz: Path, meta: dict) -> dict:
 def merge(conn: sqlite3.Connection) -> dict:
     """Merge the attached ``snap`` database into ``main`` (inside the caller's transaction)."""
     inserted: dict[str, int] = {}
+    revised: dict[str, int] = {}
     kept_local: dict[str, int] = {}
     skipped: list[str] = []
     main_tables, snap_tables = _tables(conn, "main"), _tables(conn, "snap")
@@ -295,7 +303,8 @@ def merge(conn: sqlite3.Connection) -> dict:
         cur = conn.execute(f'INSERT OR IGNORE INTO main.fx_rates ({cl}) SELECT {sel} FROM snap.fx_rates ORDER BY id')
         inserted["fx_rates"] = cur.rowcount
 
-    # 2. Observation series: copied whole, only when the local database has no row of that series.
+    # 2. Observation series: whole when this computer holds no row of the series, else only the current
+    #    figure, when it is another one and was read after this computer last saw its own.
     for t in SERIES_TABLES:
         fill = mergeable(t)
         if fill is None:
@@ -305,25 +314,34 @@ def merge(conn: sqlite3.Connection) -> dict:
         # costs one index lookup per snapshot row whatever indexes (and statistics) the local
         # database has. (A correlated NOT EXISTS on the big table let SQLite pick the is_demo
         # index and scan every local row for every snapshot row: minutes on a full database.)
+        cols = common(t)
         conn.execute("DROP TABLE IF EXISTS temp.starter_have")
-        conn.execute(f'CREATE TEMP TABLE starter_have AS SELECT DISTINCT series_key, source_id FROM main."{t}" WHERE is_demo = 0')
+        conn.execute(       # id: the current row (NULL: the figure was withdrawn)
+            "CREATE TEMP TABLE starter_have AS SELECT series_key, source_id, MAX(CASE WHEN is_current THEN id END) AS id, "
+            f'MAX(revision) AS revision, MAX(last_seen_at) AS seen FROM main."{t}" WHERE is_demo = 0 '
+            "GROUP BY series_key, source_id")
         conn.execute("CREATE INDEX temp.ix_starter_have ON starter_have (series_key, source_id)")
         conn.execute("DROP TABLE IF EXISTS temp.starter_rows")
+        not_by_a_person = "AND l.reliability <> 'user'" if "reliability" in cols else ""
         conn.execute(
-            f'CREATE TEMP TABLE starter_rows AS SELECT s.id AS id, mp.local_id AS local_source FROM snap."{t}" s '
-            f"JOIN temp.starter_src_map mp ON mp.snap_id = s.source_id "
-            f"WHERE s.is_demo = 0 AND NOT EXISTS (SELECT 1 FROM temp.starter_have h "
-            f"WHERE h.series_key = s.series_key AND h.source_id = mp.local_id)"
+            f"CREATE TEMP TABLE starter_rows AS SELECT s.id AS id, mp.local_id AS local_source, "
+            f"h.series_key IS NULL AS whole, h.id AS replaces, h.revision + 1 AS revision "
+            f'FROM snap."{t}" s JOIN temp.starter_src_map mp ON mp.snap_id = s.source_id '
+            f"LEFT JOIN temp.starter_have h ON h.series_key = s.series_key AND h.source_id = mp.local_id "
+            f'LEFT JOIN main."{t}" l ON l.id = h.id '
+            f"WHERE s.is_demo = 0 AND (h.series_key IS NULL OR (s.is_current AND s.collected_at > h.seen "
+            f"AND (h.id IS NULL OR (s.value_hash <> l.value_hash {not_by_a_person}))))"
         )
         exprs = []
-        cols = common(t)
         for c in cols:
             if c == "id":
                 exprs.append(f"s.id + {int(offset)}")
             elif c == "source_id":
                 exprs.append("r.local_source")
-            elif c == "supersedes_id":   # revisions point inside their own series, copied whole
-                exprs.append(f"CASE WHEN s.supersedes_id IS NULL THEN NULL ELSE s.supersedes_id + {int(offset)} END")
+            elif c == "supersedes_id":   # inside a series copied whole, or the row this computer held
+                exprs.append(f"CASE WHEN r.whole THEN s.supersedes_id + {int(offset)} ELSE r.replaces END")
+            elif c == "revision":
+                exprs.append("COALESCE(r.revision, s.revision)")
             elif c == "raw_document_id":
                 exprs.append("NULL")
             else:
@@ -332,6 +350,8 @@ def merge(conn: sqlite3.Connection) -> dict:
         cur = conn.execute(f'INSERT INTO main."{t}" ({cl}) SELECT {", ".join([*exprs, *fill.values()])} FROM snap."{t}" s '
                            f"JOIN temp.starter_rows r ON r.id = s.id ORDER BY s.id")
         inserted[t] = cur.rowcount
+        revised[t] = conn.execute(f'UPDATE main."{t}" SET is_current = 0 WHERE id IN (SELECT replaces FROM '
+                                  "temp.starter_rows WHERE replaces IS NOT NULL)").rowcount
         total = conn.execute(f'SELECT COUNT(*) FROM snap."{t}" WHERE is_demo = 0').fetchone()[0]
         kept_local[t] = total - cur.rowcount
         conn.execute("DROP TABLE temp.starter_rows")
@@ -407,13 +427,20 @@ def merge(conn: sqlite3.Connection) -> dict:
                 conn.execute(f"UPDATE main.sources SET {', '.join(f'{k} = ?' for k in upd)} WHERE id = ?",
                              (*upd.values(), local_id))
     conn.execute("DROP TABLE temp.starter_src_map")
-    return {"inserted": inserted, "kept_local": kept_local, "skipped": skipped}
+    return {"inserted": inserted, "revised": revised, "kept_local": kept_local, "skipped": skipped}
 
 
 def _after_import() -> None:
-    """Recompute what derives from the data (EUR conversions, quality checks), as after a collection."""
+    """Recompute what derives from the data (stories' tags, EUR conversions, quality checks), as after a collection."""
     from ..db import session_scope
 
+    try:
+        from .news import recheck_stored
+
+        with session_scope() as s:
+            recheck_stored(s, force=True)       # its stories were judged by the rules of the day it was built
+    except Exception:  # pragma: no cover - defensive
+        log.exception("news re-check after starter import failed")
     try:
         from . import fx
 

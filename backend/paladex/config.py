@@ -30,8 +30,8 @@ class Settings(BaseSettings):
     data_dir: Path = Field(default=PROJECT_ROOT / "data")
     frontend_dist: Path = Field(default=PROJECT_ROOT / "frontend" / "dist")
     scheduler_enabled: bool = True
-    # Run a full collection shortly after start-up if the last run is older than this.
-    startup_collect_if_older_than_hours: int = 6
+    # While the program is open every source is read at least this often, whatever its own schedule.
+    recheck_after_hours: int = 12
     # Real data shipped with the app (built from a normal collection, merged once per version at
     # start-up so a new installation opens with data instead of empty pages; see services/starter.py).
     starter_data_enabled: bool = True

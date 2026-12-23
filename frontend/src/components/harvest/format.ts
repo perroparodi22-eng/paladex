@@ -62,8 +62,3 @@ export function regionName(r: Pick<HarvestRegion, 'name_it' | 'name_en'>, lang: 
 export function countryOf(r: Pick<HarvestRegion, 'country_name_it' | 'country_name_en' | 'country_iso3'>, lang: Lang): string {
   return (lang === 'it' ? r.country_name_it ?? r.country_name_en : r.country_name_en ?? r.country_name_it) ?? r.country_iso3
 }
-
-/** The colour of a region's markers: its main signal of the last 12 months (recent first). */
-export function regionColor(r: Pick<HarvestRegion, 'condition'>): string {
-  return CONDITION_COLORS[r.condition]
-}

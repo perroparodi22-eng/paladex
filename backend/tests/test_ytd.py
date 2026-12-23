@@ -12,7 +12,8 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from paladex.api.trade import Agg
-from paladex.api.ytd import Months, compute
+from paladex.api.trade import Ctx as TradeCtx
+from paladex.api.ytd import Months, compute, leaders_ytd, reporter_ytd
 from paladex.collectors.base import month_bounds, year_bounds
 from paladex.models import ProductionStat, Source, TradeFlowObservation
 from paladex.services import ingest
@@ -281,6 +282,37 @@ def test_overview_lists_the_year_so_far_before_the_annual_ranking(api, db):
     assert [r["iso3"] for r in exp["rows"]] == ["ARG"]
     # the annual ranking stays
     assert trade["importers"] is not None
+
+
+def test_the_overview_stays_on_last_year_until_enough_countries_have_published(db):
+    """January: Argentina and Brazil complete their year. February: Brazil alone publishes January."""
+    src = make_source(db, "customs_t")
+    sides = {"export": {"ARG": 12, "BRA": 12, "UKR": 11}, "import": {"USA": 10, "GBR": 10, "DEU": 9}}
+    for flow, reporters in sides.items():
+        for i, (reporter, last) in enumerate(reporters.items()):
+            for m in range(1, 13):
+                month(db, src, reporter, "WLD", 2025, m, 9_000_000 - i, flow=flow)
+                if m <= last:
+                    month(db, src, reporter, "WLD", 2026, m, 9_900_000 - i, flow=flow)
+    month(db, src, "BRA", "WLD", 2027, 1, 5_000_000)
+    db.commit()
+
+    def lists(day: date) -> dict:
+        return {flow: (side["year"], side["is_current_year"], {r["iso3"]: r["month_to"] for r in side["rows"]})
+                for flow, side in leaders_ytd(TradeCtx(db, today=day)).items()}
+
+    assert lists(date(2027, 2, 10)) == {flow: (2026, False, months) for flow, months in sides.items()}
+    argentina = leaders_ytd(TradeCtx(db, today=date(2027, 2, 10)))["export"]["rows"][0]
+    assert (argentina["iso3"], argentina["period_label"], argentina["change_volume_pct"]) == ("ARG", "2026-01/2026-12", 10.0)
+    # the country's own page moves on: last year in full is in its table, January is the newest figure
+    assert reporter_ytd(TradeCtx(db, today=date(2027, 2, 10)), "ARG", "export")["status"] == "full_year"
+    assert reporter_ytd(TradeCtx(db, today=date(2027, 2, 10)), "BRA", "export")["figure"]["period_label"] == "2027-01"
+
+    for flow, reporters in sides.items():
+        for reporter in set(reporters) - {"BRA"}:
+            month(db, src, reporter, "WLD", 2027, 1, 4_000_000, flow=flow)
+    db.commit()
+    assert lists(date(2027, 3, 25)) == {flow: (2027, True, dict.fromkeys(months, 1)) for flow, months in sides.items()}
 
 
 def test_faostat_newest_year_says_when_the_next_one_is_due(api, db):

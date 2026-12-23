@@ -332,18 +332,15 @@ def list_news(
     total = db.scalar(select(func.count()).select_from(N).where(*conds)) or 0
     if sort == "top":
         # ranked in Python: the candidates are one period's relevant articles (hundreds at most)
-        ranked = db.execute(select(N.id, N.relevance_score, N.duplicate_count, _when(), N.title_norm).where(*conds)
+        ranked = db.execute(select(N.id, N.relevance_score, N.duplicate_count, N.published_at, N.collected_at,
+                                   N.title_norm, N.countries, N.topics).where(*conds)
                             .order_by(N.relevance_score.desc(), _when().desc(), N.id.desc()).limit(TOP_CANDIDATES)).all()
-        ranked.sort(key=lambda r: (-news_service.importance(r[1], r[2], r[3], now), -r[0]))
+        ranked.sort(key=lambda r: (-news_service.importance(r.relevance_score, r.duplicate_count,
+                                                            news_service.told_at(r), now), -r.id))
         # one line per story: a second outlet's differently worded article on the same story is
         # passed over (it stays in the full list and in `total`)
-        distinct: list = []
-        for r in ranked:
-            if len(distinct) >= page * page_size:
-                break
-            if not any(news_service.same_story(r[4] or "", r[3], d[4] or "", d[3]) for d in distinct):
-                distinct.append(r)
-        ids = [r[0] for r in distinct[(page - 1) * page_size: page * page_size]]
+        distinct = news_service.one_per_story(ranked, page * page_size)
+        ids = [r.id for r in distinct[(page - 1) * page_size:]]
         by_id = {a.id: a for a in db.scalars(select(N).where(N.id.in_(ids)))} if ids else {}
         rows = [by_id[i] for i in ids if i in by_id]
     else:

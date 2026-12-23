@@ -14,5 +14,6 @@ reconstructed files one level up, **these are real official documents**; the val
 | `senasa_creha.html` | https://www.argentina.gob.ar/node/106753 (Plan CREHA Animal) | Unchanged. Twelve PDF links, among them "Lista EAR - Productos 09-2026", "Lista EAR - Especies 09-2026", "Lista EAR Impo N° 16 - Importados, vigilancia - Año 2026" and the 2020 lists. |
 | `ear_09-26_producto_p1.pdf` | https://www.argentina.gob.ar/sites/default/files/ear_09-26_producto.pdf | The list has one page; re-written with pypdf (content unchanged). Header "Coordinación General de Vigilancia ... Plan CREHA Animal 08/10/2026", title "LISTA EAR AÑO 2026 N° 09 - Por Producto", six "Miel" rows. |
 | `ear_09-20_producto_p1_text.txt` | https://www.argentina.gob.ar/sites/default/files/ear_09-20_producto.pdf | The first 14 lines of page 1 as extracted by pdfplumber (the 6-page PDF is 400 KB): the 2020 layout puts the date "01/10/2020" alone on the first line. |
+| `dou_manutencao_2026-12-23.html` | https://www.in.gov.br/consulta/-/buscar/dou (leads to https://www.gov.br/imprensanacional/pt-br) | **Trimmed**: the publisher's notice "Busca do DOU em manutenção" as it stands inside the page's script, 23 Dec 2026. |
 
 Expected values were read on the documents themselves (the scans were looked at, not only OCR'd).

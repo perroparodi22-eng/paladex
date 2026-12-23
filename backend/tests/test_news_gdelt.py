@@ -162,6 +162,8 @@ def test_rotation_covers_every_query_in_a_few_runs(run_with_routes, session_fact
     asked = []
     real = news_gdelt.build_url
     monkeypatch.setattr(news_gdelt, "build_url", lambda q, t: asked.append(q) or real(q, t))
+    # longer than this, GDELT answers "Your query was too short or too long."
+    assert max(len(q.query) for q in news_gdelt.QUERIES) < 250
     runs = -(-len(news_gdelt.QUERIES) // news_gdelt.QUERIES_PER_RUN)
     for i in range(runs):
         before = len(asked)

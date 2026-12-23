@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ResultGroup, priceHitTarget } from '@/components/search/SearchResults'
-import type { PriceHit, SearchGroup } from '@/components/search/types'
-import { hrefs, render, text } from './helpers'
+import type { PriceHit, RegulationHit, SearchGroup } from '@/components/search/types'
+import { hrefs, newQueryClient, render, text } from './helpers'
 
 const hit = (o: Partial<PriceHit>): PriceHit => ({
   origin_iso3: 'MEX', origin_name_it: 'Messico', origin_name_en: 'Mexico', variety: 'unspecified', variety_it: 'Non specificata',
@@ -39,4 +39,21 @@ test('one observation is singular', () => {
   assert.match(text(render(<ResultGroup group={group(1)} query="messico" />, { url: '/cerca?q=messico' })), /· 1 osservazione ·/)
   assert.match(text(render(<ResultGroup group={group(1339)} query="messico" />, { url: '/cerca?q=messico' })), /· 1\.339 osservazioni ·/)
   assert.match(text(render(<ResultGroup group={group(1)} query="mexico" />, { url: '/cerca?q=mexico', lang: 'en' })), /· 1 observation ·/)
+})
+
+// 23 Dec 2026: "price floor" on an Italian page, "food_safety_notification" on a country's, "BR" for Brazil.
+test('an official document says what it is and who issued it, in the reader\'s language', () => {
+  const qc = newQueryClient()
+  qc.setQueryData(['meta'], { countries: [{ iso3: 'BRA', iso2: 'BR', name_it: 'Brasile', name_en: 'Brazil' }] })
+  const doc = (doc_type: string, jurisdiction: string) => ({
+    id: 1, title: 'Portaria', reference: 'DOU-1', jurisdiction, doc_type, status: null, published_at: null, effective_date: null,
+    url: 'https://www.gov.br/', summary_it: null, summary_en: null, summary_is_ai: false, source: null, is_demo: false,
+    target: '/normative', external: true,
+  }) as RegulationHit
+  const shown = (hit: RegulationHit, lang: 'it' | 'en') => text(render(
+    <ResultGroup group={{ key: 'regulations', items: [hit], total: 1, see_all: null } as SearchGroup} query="miele" />, { qc, lang }))
+  assert.match(shown(doc('price_floor', 'BR'), 'it'), /Brasile Prezzo minimo all’esportazione · DOU-1/)
+  assert.match(shown(doc('price_floor', 'BR'), 'en'), /Brazil Minimum export price · DOU-1/)
+  assert.match(shown(doc('food_safety_notification', 'EU'), 'it'), /UE Allerta alimentare RASFF · DOU-1/)
+  assert.match(shown(doc('new_kind', 'XX'), 'it'), /XX new kind · DOU-1/)      // never seen before: readable all the same
 })

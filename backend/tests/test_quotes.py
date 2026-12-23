@@ -169,6 +169,17 @@ def test_exhausted_quota_is_shown_unavailable_and_the_full_duty_applies(db, tari
     assert res["headline"]["complete"] is True
 
 
+def test_the_exhausted_quota_carries_the_one_that_follows(db, tariffs):
+    ukraine = tariffs["ukr_trq"]
+    following = {"valid_from": "2027-01-01", "valid_to": "2027-12-31", "volume_kg": 35_000_000.0, "duty_text": "0.00 %"}
+    ukraine.extra = {**ukraine.extra, "quota": {"period_end": "2026-12-31", "next_period": following}}
+    db.commit()
+    res = calc(db, origin_iso3="UKR", variety="sunflower", price=2.35, currency="EUR", incoterm="CIF")
+    trq = by_kind(res, "trq_in")
+    assert trq["available"] is False and trq["measure"]["quota"]["next_period"] == following
+    assert res["headline"]["eur_per_kg_min"] == pytest.approx(2.35 * 1.173)      # today's cost does not change
+
+
 def test_quota_balance_below_quantity_is_a_warning(db, tariffs):
     res = calc(db, incoterm="CIF", quantity_kg=1_500_000)
     assert "quota_balance_below_quantity" in codes(res, "warning")

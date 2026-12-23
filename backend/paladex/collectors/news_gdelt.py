@@ -23,6 +23,8 @@ API facts
   200 (e.g. "Your search contained a keyword that was too short." for the 2-character
   Chinese word 蜂蜜) — always check before parsing JSON.
 * seendate is "YYYYMMDDTHHMMSSZ" (UTC) — when GDELT first saw the article.
+* A search longer than about 250 characters is refused ("Your query was too short or too long."):
+  the 265 of the Ukrainian, Serbian and Croatian one never got an answer until December 2026.
 * Operators: "exact phrase", (a OR b) — OR only inside parentheses, not nested —,
   -exclude, sourcelang:<language>, sourcecountry:<country>.
 * The DOC API searches only the rolling last ~3 months.
@@ -130,9 +132,8 @@ class GdeltQuery:
 # OR block are allowed (the documentation ORs imagetag: operators), so several languages share one
 # search: fewer requests per rotation. GDELT matches the whole article, so the market terms below
 # keep recipes and generic food stories out without requiring the term in the headline.
-_MARKET_TERMS = ("(price OR prices OR export OR exports OR import OR imports OR beekeepers OR beekeeping OR "
-                 "harvest OR production OR adulterated OR adulteration OR fraud OR tariff OR tariffs OR "
-                 '"anti-dumping")')
+_MARKET_TERMS = ("(price OR prices OR export OR exports OR import OR imports OR beekeepers OR harvest OR "
+                 'production OR adulterated OR fraud OR tariff OR "anti-dumping")')
 
 # Order = priority when several queries are equally due (first run, or after a block).
 QUERIES: list[GdeltQuery] = [
@@ -321,7 +322,7 @@ class GdeltNewsCollector(Collector):
                   "GDELT limita la frequenza delle richieste: le ricerche rifiutate vengono ripetute "
                   "all'esecuzione successiva.")
     schedule = {"trigger": "cron", "minute": 23}
-    order = 79
+    order = 96          # last: it spends a couple of minutes in the pauses GDELT asks for
 
     def collect(self, ctx: CollectContext) -> None:
         ctx.MIN_INTERVAL_PER_HOST = MIN_GAP_SECONDS   # floor for ctx.fetch's own per-host spacing

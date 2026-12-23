@@ -21,13 +21,15 @@ Writing a collector:
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
@@ -39,6 +41,7 @@ from sqlalchemy.orm import Session
 from ..config import Settings, get_settings
 from ..enums import DataStatus, PriceType, Reliability, SourceKind
 from ..models import (
+    AppSetting,
     PriceObservation,
     ProductionStat,
     RawDocument,
@@ -49,6 +52,7 @@ from ..models import (
     WeatherObservation,
     utcnow,
 )
+from ..pages_first import make_way
 from ..services import fx, ingest
 
 log = logging.getLogger(__name__)
@@ -155,11 +159,80 @@ def is_dns_failure(exc: BaseException) -> bool:
     return False
 
 
+# Minimum seconds between two requests to the same host (politeness / rate limits).
+MIN_INTERVAL_PER_HOST = 1.5
+
+
+def new_client(settings: Settings) -> httpx.Client:
+    return httpx.Client(timeout=settings.http_timeout_seconds, follow_redirects=True,
+                        headers={"User-Agent": settings.user_agent, "Accept-Language": "en,it;q=0.8"})
+
+
+def _wait_for_host(last_hit: dict[str, float], host: str, min_interval: float) -> None:
+    last = last_hit.get(host)
+    if last is not None:
+        wait = min_interval - (time.monotonic() - last)
+        if wait > 0:
+            time.sleep(wait)
+
+
+def polite_request(
+    client: httpx.Client,
+    method: str,
+    url: str,
+    *,
+    last_hit: dict[str, float],
+    min_interval: float = MIN_INTERVAL_PER_HOST,
+    params: dict | None = None,
+    headers: dict | None = None,
+    json_body: Any = None,
+    retries: int = 2,
+    timeout: float | None = None,
+) -> httpx.Response:
+    """One HTTP request as every source makes it: a pause between two requests to the same host
+    (`last_hit`: when each host was asked last), a few retries, and `Offline` / `CollectorError` when
+    the host does not answer. The caller checks the status code. No database access."""
+    host = urlparse(url).netloc
+    _wait_for_host(last_hit, host, min_interval)
+    limit = {} if timeout is None else {"timeout": timeout}
+    attempt = 0
+    dns_failures = 0
+    while True:
+        attempt += 1
+        try:
+            resp = client.request(method, url, params=params, headers=headers, json=json_body, **limit)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            if is_dns_failure(exc) and dns_failures < DNS_RETRIES:
+                # The host's address could not be looked up: no request was sent, so this does
+                # not count against `retries` (also for callers that pass retries=0 to protect
+                # a rate limit). See DNS_RETRIES.
+                dns_failures += 1
+                attempt -= 1
+                time.sleep(DNS_RETRY_WAIT_S)
+                continue
+            if attempt > retries:
+                raise Offline(f"Cannot reach {host}: {exc}") from exc
+            time.sleep(2 * attempt)
+            continue
+        except httpx.TimeoutException as exc:
+            if attempt > retries:
+                raise CollectorError(f"Timeout fetching {url}") from exc
+            time.sleep(2 * attempt)
+            continue
+        finally:
+            last_hit[host] = time.monotonic()
+        if resp.status_code in (429, 502, 503, 504) and attempt <= retries:
+            retry_after = resp.headers.get("Retry-After")
+            delay = float(retry_after) if retry_after and retry_after.isdigit() else 5 * attempt
+            time.sleep(min(delay, 60))
+            continue
+        return resp
+
+
 class CollectContext:
     """Everything a collector needs: db session, polite HTTP, provenance-aware writers."""
 
-    # Minimum seconds between two requests to the same host (politeness / rate limits).
-    MIN_INTERVAL_PER_HOST = 1.5
+    MIN_INTERVAL_PER_HOST = MIN_INTERVAL_PER_HOST      # a collector may raise it for its own run
 
     def __init__(
         self,
@@ -168,18 +241,18 @@ class CollectContext:
         settings: Settings | None = None,
         client: httpx.Client | None = None,
         force: bool = False,
+        downloads: dict[str, Callable[[], httpx.Response]] | None = None,
     ):
+        """`downloads`: answers already asked for (URL -> a function that returns the answer or raises
+        what went wrong), used by `fetch` in place of a new request. See `runner.run_all`."""
         self.session = session
         self.source = source
         self.settings = settings or get_settings()
         self.force = force
         self.counters = RunCounters()
+        self.downloads = dict(downloads or {})
         self._own_client = client is None
-        self.client = client or httpx.Client(
-            timeout=self.settings.http_timeout_seconds,
-            follow_redirects=True,
-            headers={"User-Agent": self.settings.user_agent, "Accept-Language": "en,it;q=0.8"},
-        )
+        self.client = client or new_client(self.settings)
         self._last_hit: dict[str, float] = {}
 
     # ------------------------------------------------------------------ http
@@ -196,47 +269,15 @@ class CollectContext:
         store: bool = True,
         method: str = "GET",
         json_body: Any = None,
+        timeout: float | None = None,
     ) -> FetchResult:
         """Polite HTTP request (GET by default). `method="POST"` with `json_body` is for
-        search APIs that only accept a JSON body (e.g. RASFF Window)."""
-        host = urlparse(url).netloc
-        last = self._last_hit.get(host)
-        if last is not None:
-            wait = self.MIN_INTERVAL_PER_HOST - (time.monotonic() - last)
-            if wait > 0:
-                time.sleep(wait)
-        attempt = 0
-        dns_failures = 0
-        while True:
-            attempt += 1
-            try:
-                resp = self.client.request(method, url, params=params, headers=headers, json=json_body)
-            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-                if is_dns_failure(exc) and dns_failures < DNS_RETRIES:
-                    # The host's address could not be looked up: no request was sent, so this does
-                    # not count against `retries` (also for callers that pass retries=0 to protect
-                    # a rate limit). See DNS_RETRIES.
-                    dns_failures += 1
-                    attempt -= 1
-                    time.sleep(DNS_RETRY_WAIT_S)
-                    continue
-                if attempt > retries:
-                    raise Offline(f"Cannot reach {host}: {exc}") from exc
-                time.sleep(2 * attempt)
-                continue
-            except httpx.TimeoutException as exc:
-                if attempt > retries:
-                    raise CollectorError(f"Timeout fetching {url}") from exc
-                time.sleep(2 * attempt)
-                continue
-            finally:
-                self._last_hit[host] = time.monotonic()
-            if resp.status_code in (429, 502, 503, 504) and attempt <= retries:
-                retry_after = resp.headers.get("Retry-After")
-                delay = float(retry_after) if retry_after and retry_after.isdigit() else 5 * attempt
-                time.sleep(min(delay, 60))
-                continue
-            break
+        search APIs that only accept a JSON body (e.g. RASFF Window). `timeout`: seconds to wait
+        for a slow service (default: the `http_timeout_seconds` setting)."""
+        ready = self.downloads.pop(url, None) if method == "GET" and params is None else None
+        resp = ready() if ready is not None else polite_request(
+            self.client, method, url, last_hit=self._last_hit, min_interval=self.MIN_INTERVAL_PER_HOST,
+            params=params, headers=headers, json_body=json_body, retries=retries, timeout=timeout)
         # API keys passed as query parameters (e.g. NASS `key=`) never reach the database or
         # error messages shown in the UI.
         safe_url = redact_url(str(resp.request.url))
@@ -266,11 +307,7 @@ class CollectContext:
 
     def wait_for_host(self, host: str) -> None:
         """Respect MIN_INTERVAL_PER_HOST for requests made outside `fetch`."""
-        last = self._last_hit.get(host)
-        if last is not None:
-            wait = self.MIN_INTERVAL_PER_HOST - (time.monotonic() - last)
-            if wait > 0:
-                time.sleep(wait)
+        _wait_for_host(self._last_hit, host, self.MIN_INTERVAL_PER_HOST)
 
     def mark_host(self, host: str) -> None:
         self._last_hit[host] = time.monotonic()
@@ -283,15 +320,26 @@ class CollectContext:
         if existing:
             return existing.id, True
         ext = _guess_ext(url, ctype)
-        rel = Path(self.source.key) / f"{utcnow():%Y%m%d-%H%M%S}-{h[:12]}{ext}"
+        # A news feed differs at every reading and its articles are in the database: only its last copy
+        # is kept (a hundred feeds twice a day would fill gigabytes a year). All the rest is an archive.
+        news = self.source.category == "news"
+        rel = Path(self.source.key) / (f"latest{ext}" if news else f"{utcnow():%Y%m%d-%H%M%S}-{h[:12]}{ext}")
         dest = self.settings.raw_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(content)
-        doc = RawDocument(
-            source_id=self.source.id, url=url[:1000], content_hash=h, content_type=(ctype or "")[:100],
-            path=str(rel), size_bytes=len(content), title=(title or "")[:500] or None, published_at=published_at,
-        )
-        self.session.add(doc)
+        try:
+            dest.write_bytes(content)
+        except OSError as exc:              # the old copy may be open in another program
+            if not news:
+                raise
+            log.warning("[%s] the copy of the feed was not saved: %s", self.source.key, exc)
+        doc = self.session.scalars(
+            select(RawDocument).where(RawDocument.source_id == self.source.id, RawDocument.path == str(rel))).first()
+        if doc is None:
+            doc = RawDocument(source_id=self.source.id, path=str(rel))
+            self.session.add(doc)
+        doc.url, doc.content_hash, doc.content_type = url[:1000], h, (ctype or "")[:100]
+        doc.size_bytes, doc.fetched_at = len(content), utcnow()
+        doc.title, doc.published_at = (title or "")[:500] or None, published_at
         self.session.flush()
         return doc.id, False
 
@@ -302,10 +350,49 @@ class CollectContext:
         self.session.commit()
         self.counters.mark_committed()
 
+    def note(self, msg: str) -> None:
+        """Worth finding in the log, but nothing is missing: the run stays complete (unlike `warn`)."""
+        log.info("[%s] %s", self.source.key, msg)
+
     def warn(self, msg: str) -> None:
+        """Something that should have been read was not: the run ends as "partial" and shows `msg`."""
         log.warning("[%s] %s", self.source.key, msg)
         if len(self.counters.warnings) < 50:
             self.counters.warnings.append(msg[:500])
+
+    # What a source remembers between two runs (not observations): the last file version read, the
+    # quirks already reported... Stored next to the data, so it commits and rolls back with it.
+    def _state_row(self) -> tuple[str, AppSetting | None]:
+        key = f"collector_state:{self.source.key}"
+        return key, self.session.get(AppSetting, key)
+
+    def load_state(self) -> dict:
+        _, row = self._state_row()
+        return copy.deepcopy(row.value) if row is not None and isinstance(row.value, dict) else {}
+
+    def save_state(self, state: dict) -> None:
+        key, row = self._state_row()
+        value = copy.deepcopy(state)                # a new object, so SQLAlchemy sees the JSON change
+        if row is None:
+            self.session.add(AppSetting(key=key, value=value))
+        else:
+            row.value = value
+        self.session.flush()
+
+    def warn_once(self, state: dict, token: str, message: str) -> None:
+        """`warn` the first time `token` is met (remembered in `state`), then only log: something that
+        does not change by itself (a sum that does not add up in the publisher's own file, a partner
+        without a country code) must not mark every run as incomplete."""
+        warned = state.setdefault("warned", [])
+        if token in warned:
+            self.note(message)
+            return
+        warned.append(token)
+        self.warn(message)
+
+    def has_rows(self, model: type) -> bool:
+        """Whether this source already has observations of `model` (current or superseded)."""
+        return self.session.scalar(select(model.id).where(model.source_id == self.source.id).limit(1)) is not None
 
     def _track_period(self, published_at: date | None, period_label: str | None, period_start: date | None) -> None:
         c = self.counters
@@ -316,6 +403,7 @@ class CollectContext:
             c.newest_period_label = period_label
 
     def _common(self, kw: dict) -> dict:
+        make_way()          # every row stored passes here: a page being opened comes first
         kw.setdefault("reliability", self.source.reliability)
         kw.setdefault("data_status", DataStatus.PUBLISHED.value)
         for k in ("reliability", "data_status"):
@@ -463,6 +551,7 @@ class CollectContext:
         """Store a news item (dedup, tagging and relevance handled by services.news)."""
         from ..services import news as news_service
 
+        make_way()
         article, outcome = news_service.ingest_article(self.session, self.source, **kw)
         self.counters.count(outcome)
         if article is not None and article.published_at:
@@ -520,6 +609,14 @@ class Collector(ABC):
     @abstractmethod
     def collect(self, ctx: CollectContext) -> None:
         ...
+
+    # The address, for a source that is a single file (a news feed): a collection downloads such
+    # sources side by side with `download`, and `collect` finds the answer ready (`runner.run_all`).
+    download_url: str | None = None
+
+    def download(self, client: httpx.Client, last_hit: dict[str, float]) -> httpx.Response:
+        """The file at `download_url`. Runs beside other sources: no database access."""
+        return polite_request(client, "GET", self.download_url, last_hit=last_hit)
 
 
 # Query parameters whose values are secrets (API keys / tokens).
@@ -595,9 +692,3 @@ def parse_date(value: str | None) -> date | None:
         return dparser.parse(value, dayfirst=False).date()
     except (ValueError, OverflowError):
         return None
-
-
-def to_datetime(d: date | datetime | None) -> datetime | None:
-    if d is None or isinstance(d, datetime):
-        return d
-    return datetime(d.year, d.month, d.day)

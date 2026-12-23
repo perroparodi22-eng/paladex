@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { DutyMatrix } from '@/components/regulations/DutyMatrix'
-import type { DutiesResponse, DutyRow, JurisdictionStatus, OriginDuties } from '@/components/regulations/types'
+import type { DutiesResponse, DutyRow, JurisdictionStatus, OriginDuties, QuotaPeriod } from '@/components/regulations/types'
 import { fmtDate } from '@/lib/format'
 import { render, text } from './helpers'
 
@@ -104,4 +104,26 @@ test('a layer not re-confirmed by the latest read keeps its own date next to its
   const body = text(render(<DutyMatrix d={response([fresh], status([mfn]))} />))
   assert.doesNotMatch(body, /non riconfermato|tranne le misure segnate|incompleto/)
   assert.match(body, new RegExp(`Verificato il ${fmtDate('2026-11-20', 'it')}`))
+})
+
+test('a quota shows the one that follows it, once published', () => {
+  const quota = { order_number: '096701', volume_kg: 35_000_000, balance_kg: 0, status: 'exhausted', fill_pct: 100,
+    period_start: '2026-01-01', period_end: '2026-12-31', last_allocation_date: null, critical: 'Y', shared_by_group: false, note: null }
+  const cell = (next: Partial<QuotaPeriod> | null, lang: 'it' | 'en' = 'it', ended = false) => {
+    const next_period = next && { valid_from: '2027-01-01', valid_to: '2027-12-31', volume_kg: 35_000_000, duty_text: '0.00 %', ...next }
+    const trq = row({ origin_iso3: 'UKR', scope: 'origin', measure_type: 'trq_in', measure_code: '143', duty_text: '0.00 %',
+      ad_valorem_pct: 0, quota: { ...quota, ended, next_period } })
+    return text(render(<DutyMatrix d={response([origin('UKR', { rows: [trq] })], status([]))} />, { lang }))
+  }
+  assert.match(cell({}), /Prossimo contingente, 01 gen 2027 – 31 dic 2027: 35\.000 t, dazio 0 %/)
+  assert.match(cell({ valid_to: null, duty_text: '8.60 %' }), /Prossimo contingente dal 01 gen 2027: 35\.000 t, dazio 8,6 %/)
+  assert.match(cell({}, 'en'), /Next quota, 01 Jan 2027 – 31 Dec 2027: 35,000 t, duty 0 %/)
+  assert.doesNotMatch(cell(null), /Prossimo contingente/)
+  assert.match(cell({}), /Esaurito/)
+  // 1 January, before the tariff is read again: last year's state is over
+  const january = cell({}, 'it', true)
+  assert.match(january, /Periodo concluso/)
+  assert.match(january, /Nuovo contingente, 01 gen 2027 – 31 dic 2027: 35\.000 t, dazio 0 %/)
+  assert.doesNotMatch(january, /Esaurito|Prossimo contingente/)
+  assert.match(cell({}, 'en', true), /Period over.*New quota, 01 Jan 2027 – 31 Dec 2027/s)
 })

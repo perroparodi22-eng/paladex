@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 from datetime import date
 from pathlib import Path
 
 import pytest
 from bs4 import BeautifulSoup
+from conftest import fixture_bytes
 from sqlalchemy import select
 
-from conftest import fixture_bytes
 from paladex.collectors import italy as it
 from paladex.collectors.base import CollectorError
 from paladex.models import PriceObservation, RawDocument, Report, Source
@@ -849,7 +850,9 @@ def test_onm_end_to_end_real_and_idempotent(run_with_routes, session_factory):
             (date(2025, 1, 1), date(2025, 12, 31), "2025", "A")
         assert acacia.market_iso3 == "ITA" and acacia.origin_iso3 == "ITA" and acacia.data_status == "published"
         assert acacia.source_url == ONM_PDF_2025 and acacia.raw_document_id
-        assert acacia.terms.startswith("Prezzi all'ingrosso rilevati nel 2025") and "Iva inclusa" in acacia.terms
+        # the year stays out of the terms: next year's price continues this series
+        assert acacia.terms.startswith("Prezzi all'ingrosso rilevati per i principali") and "Iva inclusa" in acacia.terms
+        assert acacia.extra["table"].startswith("Prezzi all'ingrosso rilevati nel 2025 per i principali")
         assert acacia.extra["change_vs_prev_year_pct"] == 2.6 and acacia.extra["value_column"] == "Medio"
         assert acacia.extra["packaging_code"] == "fusto_300kg" and acacia.extra["drum"] is True
         assert acacia.extra["vat_included"] is True
@@ -1009,9 +1012,19 @@ def test_siena_schema_drift_and_unexpected_honey_line(monkeypatch):
     assert len(lst.problems) == 1 and "Miele (selezionati)" in lst.problems[0]
 
 
+def _siena_archive(*numbers: int) -> bytes:
+    """The real page of 2026 with the links of these lists only."""
+    page = BeautifulSoup(fx("real_siena_anno_2026.html"), "html.parser")
+    for a in page.find_all("a", href=re.compile(r"\.pdf$")):
+        if not any(f"_n_{n}_del_" in a["href"] for n in numbers):
+            a.decompose()
+    return str(page).encode()
+
+
 def _siena_routes(**overrides) -> dict:
     routes = {it.SIENA_INDEX_URL: fx("real_siena_prezzi.html"),
-              SIENA_2026: fx("real_siena_anno_2026.html"),
+              SIENA_2026: _siena_archive(44),
+              "https://www.as.camcom.it/listini-prezzi-anno-2025": (404, b""), it.SIENA_ARCHIVE_URL.format(year=2025): (404, b""),
               SIENA_PDF_44: (200, fx("real_siena_listino_n44_2026_p1_p5.pdf"), "application/pdf")}
     routes.update(overrides)
     return routes
@@ -1027,13 +1040,93 @@ def test_siena_end_to_end_real_and_idempotent(run_with_routes, session_factory, 
         assert mf.price_type == "wholesale_bulk" and mf.market_location == "Siena" and mf.origin_iso3 == "ITA"
         assert (mf.period_start, mf.period_end, mf.period_label) == (date(2026, 11, 2), date(2026, 11, 8), "2026-W45")
         assert mf.published_at == date(2026, 11, 4) and mf.frequency == "W"
-        assert mf.terms == ("listino settimanale n. 44 del 04.11.2026; prezzi all'ingrosso; confezione non indicata; "
-                            "IVA esclusa")
+        assert mf.terms == "listino settimanale; prezzi all'ingrosso; confezione non indicata; IVA esclusa"
+        assert (mf.extra["list_number"], mf.extra["list_date"]) == (44, "2026-11-04")
         assert mf.extra["vat_included"] is False and mf.extra["section"] == "VARIE - IVA esclusa"
         assert mf.extra["packaging_code"] == "non_specificato" and mf.source_url == SIENA_PDF_44
         sel = next(r for r in rows if r.variety_raw == "Miele (selezionati)")
         assert (sel.variety, sel.price_low, sel.price_high) == ("other", 6.5, 10.0)
     assert run_with_routes("cciaa_siena_miele", _siena_routes())["status"] == "no_change"
+
+
+def test_prices_stored_with_the_list_in_their_terms_become_one_series_at_start_up(api, db):
+    """23 Dec 2026: Siena's terms held the number and date of the list ("listino settimanale n. 51 del
+    23.12.2026"), the Osservatorio's the year of the table: every week, or year, was a series of its own (102
+    for one honey), so Siena's price never had a comparison."""
+    from paladex.db import init_db
+
+    tail = "prezzi all'ingrosso; confezione non indicata; IVA esclusa"
+    table = "Prezzi all'ingrosso rilevati{} per i principali mieli convenzionali in fusti da 300 kg."
+    source = {k: db.scalars(select(Source).where(Source.key == k)).one()
+              for k in ("cciaa_siena_miele", "onm_informamiele", "cciaa_cuneo_miele")}
+
+    def add(key: str, period: str, start: date, end: date, terms: str, value: float) -> None:
+        ingest.record(
+            db, PriceObservation, source_id=source[key].id, series_key=f"{key}|{period}", price_type="wholesale_bulk",
+            origin_iso3="ITA", market_iso3="ITA", variety="polyflora", variety_raw="Millefiori", terms=terms,
+            price_value=value, price_per_kg=value, eur_per_kg=value, currency="EUR", unit="kg", period_start=start,
+            period_end=end, period_label=period, frequency="W" if "W" in period else "A", data_status="published",
+            reliability="official")
+
+    # Wednesdays 18 November and 16 December 2026, a month apart
+    add("cciaa_siena_miele", "2026-W47", date(2026, 11, 16), date(2026, 11, 22), f"listino settimanale n. 46 del 18.11.2026; {tail}", 6.0)
+    add("cciaa_siena_miele", "2026-W51", date(2026, 12, 14), date(2026, 12, 20), f"listino settimanale n. 50 del 16.12.2026; {tail}", 6.6)
+    add("onm_informamiele", "2025", date(2025, 1, 1), date(2025, 12, 31), table.format(" nel 2025"), 4.2)
+    add("cciaa_cuneo_miele", "2025", date(2025, 1, 1), date(2025, 12, 31), "listino nel 2025; IVA compresa", 5.0)
+    db.commit()
+    for _ in range(2):                                              # the second start finds nothing to change
+        init_db()
+        db.expire_all()
+        terms = {s.key: {p.terms for p in db.scalars(select(PriceObservation).where(PriceObservation.source_id == s.id))}
+                 for s in source.values()}
+        assert terms == {"cciaa_siena_miele": {f"listino settimanale; {tail}"}, "onm_informamiele": {table.format("")},
+                         "cciaa_cuneo_miele": {"listino nel 2025; IVA compresa"}}
+    rows = api.get("/api/prices/latest?price_type=wholesale_bulk&source=cciaa_siena_miele&freq=M&currency=EUR").json()["rows"]
+    assert [(r["period_label"], r["previous"]["period_label"], r["change_prev_pct"]) for r in rows] == [("2026-12", "2026-11", 10.0)]
+
+
+def _siena_pdf(day: str) -> str:
+    return SIENA_PDF_44.replace("44_del_04_11_2026", day)
+
+
+def test_siena_weeks_when_the_computer_was_off_are_filled_in(run_with_routes, session_factory, today_2026, monkeypatch):
+    """23 Dec 2026: only the newest list was read, so the weeks of 11 Nov - 9 Dec were missing for good."""
+    real = it._pdf_lines
+
+    def lines(content: bytes) -> list[list[str]]:
+        if not content.startswith(b"%PDF fake"):
+            return real(content)
+        _, number, day, honey = content.decode().split("|")
+        return [["Listino settimanale dei prezzi all'ingrosso accertati sulla piazza di Siena", f"Listino n. {number} del {day}",
+                 "Denominazione della merce e qualità u. misura da Euro a Euro Variazione", "VARIE - IVA esclusa", honey]]
+
+    monkeypatch.setattr(it, "_pdf_lines", lines)
+    honey = "Miele (millefiori) al Kg. 6,00 7,00"
+    pdf_43, pdf_42, pdf_41, pdf_40 = (_siena_pdf(d) for d in ("43_del_28_10_2026", "42_del_21_10_2026", "41_del_14_10_2026",
+                                                              "40_del_07_10_2026"))
+    routes = _siena_routes(**{
+        SIENA_2026: _siena_archive(44, 43, 42, 41, 40),
+        pdf_43: f"%PDF fake|43|28.10.2026|{honey}".encode(), pdf_42: b"%PDF fake|42|21.10.2026|Olio al Kg. 9,00 9,50",
+        pdf_41: (404, b""), pdf_40: f"%PDF fake|40|07.10.2026|{honey}".encode()})
+
+    def weeks() -> list[str]:
+        with session_factory() as s:
+            return sorted({p.period_label for p in _prices(s, "cciaa_siena_miele")})
+
+    monkeypatch.setattr(it, "SIENA_OLDER_PER_RUN", 3)
+    res = run_with_routes("cciaa_siena_miele", routes)
+    assert (res["status"], res["new"], len(res["warnings"])) == ("partial", 3, 2), res
+    assert "n. 42 del 21.10.2026: no honey line" in res["warnings"][0] and "HTTP 404" in res["warnings"][1]
+    assert weeks() == ["2026-W44", "2026-W45"]
+    # n. 41 is asked again (it is there now), n. 42 is not; the turn of n. 40 has come
+    routes[pdf_41] = f"%PDF fake|41|14.10.2026|{honey}".encode()
+    routes[pdf_42] = f"%PDF fake|42|21.10.2026|{honey}".encode()
+    res = run_with_routes("cciaa_siena_miele", routes)
+    assert (res["status"], res["new"], res["warnings"]) == ("success", 2, [])
+    assert weeks() == ["2026-W41", "2026-W42", "2026-W44", "2026-W45"]
+    assert run_with_routes("cciaa_siena_miele", routes)["status"] == "no_change"
+    with session_factory() as s:                             # an older list does not make the source look older
+        assert s.scalars(select(Source).where(Source.key == "cciaa_siena_miele")).one().latest_period_label == "2026-W45"
 
 
 def test_siena_archive_fallback_stale_and_missing_links(run_with_routes, monkeypatch, today_2026):
@@ -1044,8 +1137,7 @@ def test_siena_archive_fallback_stale_and_missing_links(run_with_routes, monkeyp
     old = ("https://www.as.camcom.it/sites/default/files/contenuto_redazione/pagina_base/allegati/"
            "listino_n._06_del_12-02-2020_0.pdf")
     res = run_with_routes("cciaa_siena_miele", _siena_routes(**{
-        SIENA_2026: (404, b""), it.SIENA_ARCHIVE_URL.format(year=2025): (404, b""),
-        "https://www.as.camcom.it/listini-prezzi-anno-2025": (404, b""),
+        SIENA_2026: (404, b""),
         old: (200, fx("real_siena_listino_n44_2026_p1_p5.pdf"), "application/pdf")}))
     assert any("no yearly archive page" in w for w in res["warnings"]), res
     # nothing anywhere
@@ -1057,7 +1149,5 @@ def test_siena_archive_fallback_stale_and_missing_links(run_with_routes, monkeyp
 
 def test_siena_stale_newest_list_is_warned(run_with_routes, monkeypatch):
     monkeypatch.setattr(it, "_today", lambda: date(2026, 12, 31))
-    res = run_with_routes("cciaa_siena_miele", _siena_routes(**{
-        it.SIENA_ARCHIVE_URL.format(year=2025): (404, b""),
-        "https://www.as.camcom.it/listini-prezzi-anno-2025": (404, b"")}))
+    res = run_with_routes("cciaa_siena_miele", _siena_routes())
     assert res["status"] == "partial" and any("older than 35 days" in w for w in res["warnings"]), res

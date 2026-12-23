@@ -178,7 +178,6 @@ Routes checked and NOT used (5 Nov 2026):
 """
 from __future__ import annotations
 
-import copy
 import csv
 import hashlib
 import io
@@ -192,10 +191,9 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
-from sqlalchemy import select
-
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, Variety
-from ..models import AppSetting, ProductionStat, utcnow
+from ..models import ProductionStat, utcnow
+from ..pages_first import step_by_step
 from .base import CollectContext, Collector, CollectorError, month_bounds, year_bounds
 
 log = logging.getLogger(__name__)
@@ -211,41 +209,6 @@ def today() -> date:
 # ===========================================================================
 # Shared helpers
 # ===========================================================================
-
-
-def _state_key(source_key: str) -> str:
-    return f"collector_state:{source_key}"
-
-
-def _load_state(ctx: CollectContext) -> dict:
-    """Per-collector bookkeeping in `app_settings` (commits and rolls back with the data)."""
-    row = ctx.session.get(AppSetting, _state_key(ctx.source.key))
-    return copy.deepcopy(row.value) if row is not None and isinstance(row.value, dict) else {}
-
-
-def _save_state(ctx: CollectContext, state: dict) -> None:
-    row = ctx.session.get(AppSetting, _state_key(ctx.source.key))
-    if row is None:
-        ctx.session.add(AppSetting(key=_state_key(ctx.source.key), value=copy.deepcopy(state)))
-    else:
-        row.value = copy.deepcopy(state)        # a new object, so SQLAlchemy sees the JSON change
-    ctx.session.flush()
-
-
-def _warn_once(ctx: CollectContext, state: dict, token: str, message: str) -> None:
-    """`ctx.warn` the first time `token` is met (remembered in the collector state), then only log:
-    a condition that cannot change by itself must not mark every run partial."""
-    warned = state.setdefault("warned", [])
-    if token in warned:
-        log.info("[%s] %s", ctx.source.key, message)
-        return
-    warned.append(token)
-    ctx.warn(message)
-
-
-def _has_rows(ctx: CollectContext) -> bool:
-    P = ProductionStat
-    return ctx.session.scalar(select(P.id).where(P.source_id == ctx.source.id).limit(1)) is not None
 
 
 def _norm(s: Any) -> str:
@@ -525,9 +488,9 @@ class BrIbgeHoneyCollector(Collector):
     order = 72
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         release = self._probe(ctx)
-        have_rows = _has_rows(ctx)
+        have_rows = ctx.has_rows(ProductionStat)
         pulled_at = _parse_iso_datetime(state.get("pulled_at"))
         recent = pulled_at is not None and utcnow() - pulled_at < timedelta(days=IBGE_FULL_REFRESH_DAYS)
         if have_rows and not ctx.force and recent and state.get("release") == release.signature:
@@ -558,7 +521,7 @@ class BrIbgeHoneyCollector(Collector):
             "release": release.signature, "latest_year": release.latest_year,
             "pulled_at": utcnow().isoformat(timespec="seconds"), "query": url,
         })
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     def _probe(self, ctx: CollectContext) -> SidraRelease:
@@ -591,9 +554,9 @@ class BrIbgeHoneyCollector(Collector):
             else:
                 abbr_name = BR_STATES.get(r.loc_code)
                 if abbr_name is None or _norm(abbr_name[1]) != _norm(r.loc_name):
-                    _warn_once(ctx, state, f"state:{r.loc_code}:{r.loc_name}",
-                               f"IBGE SIDRA: state {r.loc_code} {r.loc_name!r} is not in Paladex's list of the 27 "
-                               "federative units; stored under its published name")
+                    ctx.warn_once(state, f"state:{r.loc_code}:{r.loc_name}",
+                                  f"IBGE SIDRA: state {r.loc_code} {r.loc_name!r} is not in Paladex's list of the 27 "
+                                  "federative units; stored under its published name")
                     abbr_name = None
                 abbr = abbr_name[0] if abbr_name else None
                 loc, place = f"BR-{abbr or r.loc_code}", r.loc_name
@@ -799,11 +762,11 @@ class ArMagypHivesCollector(Collector):
     order = 72
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         meta = ctx.fetch(RENAPA_PACKAGE_URL, headers=JSON_HEADERS, store=False)
         pkg = parse_renapa_package(meta.content)
         signature = f"{pkg.province.signature}||{pkg.department.signature}"
-        have_rows = _has_rows(ctx)
+        have_rows = ctx.has_rows(ProductionStat)
         if have_rows and not ctx.force and state.get("signature") == signature:
             log.info("[%s] RENAPA extract unchanged (%s)", self.key, pkg.province.last_modified)
             return
@@ -820,7 +783,7 @@ class ArMagypHivesCollector(Collector):
             self._store(ctx, pkg, provinces, depts, prov_doc.raw_document_id, dept_doc.raw_document_id)
         state.update({"signature": signature, "province_url": pkg.province.url, "department_url": pkg.department.url,
                       "pulled_at": utcnow().isoformat(timespec="seconds")})
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     def _store(self, ctx: CollectContext, pkg: RenapaPackage, provinces: list[RenapaProvince],
@@ -936,7 +899,7 @@ def pdf_pages_text(content: bytes) -> list[str]:
 
     try:
         with pdfplumber.open(io.BytesIO(content)) as pdf:
-            return [page.extract_text() or "" for page in pdf.pages]
+            return [page.extract_text() or "" for page in step_by_step(pdf.pages)]
     except Exception as exc:  # noqa: BLE001 - pdfminer raises many types on a broken file
         raise CollectorError(f"ODEPA: the article PDF cannot be read ({type(exc).__name__}: {exc}); nothing stored") from exc
 
@@ -1028,16 +991,16 @@ class ClOdepaHivesCollector(Collector):
     order = 72
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         page = ctx.fetch(ODEPA_APICULTURA_URL, store=False)
         articles = find_odepa_articles(page.text)
-        have_rows = _has_rows(ctx)
+        have_rows = ctx.has_rows(ProductionStat)
         if not articles:
             if have_rows:
-                _warn_once(ctx, state, "no_article_listed",
-                           "ODEPA: no 'Cifras apícolas nacionales' article is listed on the apiculture page any more; "
-                           "the hive figures already stored are kept")
-                _save_state(ctx, state)
+                ctx.warn_once(state, "no_article_listed",
+                              "ODEPA: no 'Cifras apícolas nacionales' article is listed on the apiculture page any more; "
+                              "the hive figures already stored are kept")
+                ctx.save_state(state)
                 ctx.checkpoint()
                 return
             raise CollectorError("ODEPA: no 'Cifras apícolas nacionales' article on the apiculture page (page changed?); "
@@ -1065,23 +1028,23 @@ class ClOdepaHivesCollector(Collector):
         state.update({"article_url": article_url, "pdf_url": article.pdf_url,
                       "published": article.published.isoformat() if article.published else None,
                       "pulled_at": utcnow().isoformat(timespec="seconds")})
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     def _store(self, ctx: CollectContext, state: dict, article: OdepaArticle, hives: OdepaTable,
                beekeepers: OdepaTable | None, raw_id: int) -> None:
         # Properties of the published table, not parsing problems: reported once per edition.
         if hives.incomplete:
-            _warn_once(ctx, state, f"incomplete:{article.pdf_url}",
-                       f"ODEPA: region row(s) {hives.incomplete} of '{hives.title}' have blank cells that cannot be "
-                       "placed from the text; the regional detail is not kept (national totals unaffected)")
+            ctx.warn_once(state, f"incomplete:{article.pdf_url}",
+                          f"ODEPA: region row(s) {hives.incomplete} of '{hives.title}' have blank cells that cannot be "
+                          "placed from the text; the regional detail is not kept (national totals unaffected)")
         sums = hives.region_sums()
         if sums is not None:
             off = [f"{y}: regions {s:,} vs total {t:,}" for y, s, t in zip(hives.years, sums, hives.total) if s != t]
             if off:
-                _warn_once(ctx, state, f"sums:{article.pdf_url}",
-                           f"ODEPA: in '{hives.title}' the regions do not add up to the published 'Total nacional' "
-                           f"({'; '.join(off)}); the published total is stored as is")
+                ctx.warn_once(state, f"sums:{article.pdf_url}",
+                              f"ODEPA: in '{hives.title}' the regions do not add up to the published 'Total nacional' "
+                              f"({'; '.join(off)}); the published total is stored as is")
         bk_total = dict(zip(beekeepers.years, beekeepers.total)) if beekeepers else {}
         if article.published is None:
             ctx.warn(f"ODEPA: no publication date on {article.url}; rows are stored without one")
@@ -1407,20 +1370,20 @@ class CaStatcanHoneyCollector(Collector):
     order = 72
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         meta = ctx.fetch(STATCAN_METADATA_URL, method="POST", json_body=[{"productId": STATCAN_PRODUCT_ID}],
                          headers=JSON_HEADERS, store=False)
         cube = parse_statcan_metadata(meta.content)
-        have_rows = _has_rows(ctx)
+        have_rows = ctx.has_rows(ProductionStat)
         pulled_at = _parse_iso_datetime(state.get("pulled_at"))
         recent = pulled_at is not None and utcnow() - pulled_at < timedelta(days=STATCAN_FULL_REFRESH_DAYS)
         if have_rows and not ctx.force and recent and state.get("release") == cube.signature:
             log.info("[%s] table %s unchanged (released %s)", self.key, STATCAN_TABLE, cube.release_time)
             return
         for key in cube.terminated:
-            _warn_once(ctx, state, f"terminated:{key}",
-                       f"Statistics Canada: the estimate {STATCAN_ESTIMATES[key][0]!r} is marked terminated "
-                       "(no longer updated); its published years are still read")
+            ctx.warn_once(state, f"terminated:{key}",
+                          f"Statistics Canada: the estimate {STATCAN_ESTIMATES[key][0]!r} is marked terminated "
+                          "(no longer updated); its published years are still read")
         body = statcan_request_body(cube)
         release = _parse_iso_datetime(cube.release_time)
         doc = ctx.fetch(STATCAN_DATA_URL, method="POST", json_body=body, headers=JSON_HEADERS,
@@ -1434,11 +1397,11 @@ class CaStatcanHoneyCollector(Collector):
             for msg in problems:
                 ctx.warn(msg)
             for msg in check_statcan_totals(points, cube):      # a property of the table: reported once
-                _warn_once(ctx, state, f"totals:{msg}", msg)
+                ctx.warn_once(state, f"totals:{msg}", msg)
             self._store(ctx, state, cube, points, doc.raw_document_id)
         state.update({"release": cube.signature, "end_year": cube.end_year, "release_time": cube.release_time,
                       "pulled_at": utcnow().isoformat(timespec="seconds")})
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     def _store(self, ctx: CollectContext, state: dict, cube: StatcanCube, points: list[StatcanPoint],
@@ -1458,9 +1421,9 @@ class CaStatcanHoneyCollector(Collector):
             else:
                 prov = CA_PROVINCES.get(geo.code or "")
                 if prov is None or _norm(prov[1]) != _norm(geo.name):
-                    _warn_once(ctx, state, f"province:{geo.code}:{geo.name}",
-                               f"Statistics Canada: geography {geo.code} {geo.name!r} is not in Paladex's list of "
-                               "provinces; stored under its published name")
+                    ctx.warn_once(state, f"province:{geo.code}:{geo.name}",
+                                  f"Statistics Canada: geography {geo.code} {geo.name!r} is not in Paladex's list of "
+                                  "provinces; stored under its published name")
                     prov = None
                 loc, place = f"CA-{prov[0] if prov else (geo.code or geo_id)}", geo.name
                 region = {"region": geo.name, "region_code": geo.code, "region_abbr": prov[0] if prov else None}
@@ -1706,14 +1669,14 @@ class MxSiapHoneyCollector(Collector):
     order = 72
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         years = [y for y in parse_siap_years(ctx.fetch(SIAP_YEARS_URL, store=False).content) if y >= SIAP_FIRST_YEAR]
         if not years:
             raise CollectorError(f"SIAP: no year from {SIAP_FIRST_YEAR} on in the year list; nothing stored")
         latest = max(years)
         docs = {latest: ctx.fetch(siap_report_url(latest), title=self._title(latest))}
         signature = f"{latest}|{hashlib.sha256(docs[latest].content).hexdigest()[:16]}"
-        have_rows = _has_rows(ctx)
+        have_rows = ctx.has_rows(ProductionStat)
         pulled_at = _parse_iso_datetime(state.get("pulled_at"))
         recent = pulled_at is not None and utcnow() - pulled_at < timedelta(days=SIAP_FULL_REFRESH_DAYS)
         if have_rows and not ctx.force and recent and state.get("release") == signature:
@@ -1735,14 +1698,14 @@ class MxSiapHoneyCollector(Collector):
             for msg in report.problems:
                 ctx.warn(msg)
             for msg in check_siap_report(report):               # a property of the table: reported once
-                _warn_once(ctx, state, f"totals:{msg}", msg)
+                ctx.warn_once(state, f"totals:{msg}", msg)
             self._store(ctx, state, report, url, doc.raw_document_id)
             ctx.checkpoint()
             stored += 1
         log.info("[%s] %d year(s) parsed", self.key, stored)
         state.update({"release": signature, "latest_year": latest, "years": years,
                       "pulled_at": utcnow().isoformat(timespec="seconds")})
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     @staticmethod
@@ -1783,8 +1746,8 @@ class MxSiapHoneyCollector(Collector):
         for s in report.states:
             known = _MX_STATE_KEYS.get(_norm(s.name))
             if known is None:
-                _warn_once(ctx, state, f"state:{s.name}", f"SIAP: state {s.name!r} is not in Paladex's list of the 32 "
-                           "federal entities; stored under its published name")
+                ctx.warn_once(state, f"state:{s.name}", f"SIAP: state {s.name!r} is not in Paladex's list of the 32 "
+                              "federal entities; stored under its published name")
             iso = known[1][0] if known else re.sub(r"[^a-z0-9]+", "_", _norm(s.name)).upper()
             region = {**base, "region": s.name, "region_abbr": known[1][0] if known else None,
                       "region_code": known[1][1] if known else None, "production_as_published": s.raw[0],
@@ -1977,10 +1940,10 @@ class TrTuikHoneyCollector(Collector):
     order = 72
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         listing = ctx.fetch(TUIK_PRESS_LIST_URL, headers=TUIK_API_HEADERS, store=False)
         press_id = parse_tuik_press_list(listing.content)
-        have_rows = _has_rows(ctx)
+        have_rows = ctx.has_rows(ProductionStat)
         pulled_at = _parse_iso_datetime(state.get("pulled_at"))
         recent = pulled_at is not None and utcnow() - pulled_at < timedelta(days=TUIK_REFRESH_DAYS)
         if have_rows and not ctx.force and recent and state.get("press_id") == press_id:
@@ -1997,7 +1960,7 @@ class TrTuikHoneyCollector(Collector):
         state.update({"press_id": press_id, "period": bulletin.period, "table_url": bulletin.table_url,
                       "published": bulletin.published.isoformat() if bulletin.published else None,
                       "pulled_at": utcnow().isoformat(timespec="seconds")})
-        _save_state(ctx, state)
+        ctx.save_state(state)
         ctx.checkpoint()
 
     def _store(self, ctx: CollectContext, bulletin: TuikBulletin, table: TuikApiculture, raw_id: int) -> None:

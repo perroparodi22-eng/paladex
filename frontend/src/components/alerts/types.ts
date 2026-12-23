@@ -139,5 +139,3 @@ export interface OptionsResponse {
   trade: TradeOption[]
   examples: { name: string; alert_type: AlertType; params: RuleParams }[]
 }
-
-export interface RuleDraft { id?: number; name: string; alert_type: AlertType; params: RuleParams }

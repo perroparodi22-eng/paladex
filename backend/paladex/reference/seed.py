@@ -60,12 +60,14 @@ def seed_reference_data(session: Session) -> None:
     session.flush()
 
 
-# News feeds that were registered for a few hours on 10 Nov 2026 and then replaced by better ones
-# (Colombia, Paraguay, Venezuela). A computer started in between has their rows on the Fonti page
-# with nothing behind them: a row that never ran and holds no article is removed, any other is
-# switched off (its articles and run history stay).
-RETIRED_SOURCES = ("news_co_elcampesino", "news_co_agronegocios", "news_py_valoragro", "news_py_ip",
-                   "news_ve_elnacional_economia")
+# News feeds no longer read. Their row stays on the Fonti page of a computer that knew them: a row that
+# never ran and holds no article is removed, any other is switched off (its articles and run history stay).
+RETIRED_SOURCES = (
+    # registered for a few hours on 10 Nov 2026, then replaced by better ones (Colombia, Paraguay, Venezuela)
+    "news_co_elcampesino", "news_co_agronegocios", "news_py_valoragro", "news_py_ip", "news_ve_elnacional_economia",
+    # 23 Dec 2026: the site answers automated reading with a robot check or a refusal, for weeks
+    "news_ba_capital_med", "news_pl_portalpszczelarski", "news_nz_farmersweekly_apiculture",
+)
 
 
 def _retire(session: Session, have: dict[str, Source]) -> None:

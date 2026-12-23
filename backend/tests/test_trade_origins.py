@@ -47,21 +47,23 @@ def raw_gz(name: str) -> bytes:
     return (FIX / name).read_bytes()
 
 
+UA_ROLLING_URL = ("https://data.gov.ua/dataset/c125270a-f24e-4fb3-80cb-ed8e641eb61e/resource/"
+                  "8e0307dc-4fab-4597-828d-afb6d89298e1")
+UA_NOVEMBER = "real_ua_bi_trade_2026-11_en_honey_rows.csv.gz"
 UA_FILES = {(2026, 8): "real_ua_bi_trade_2026-08_en_honey_rows.csv.gz",
             (2026, 9): "real_ua_bi_trade_2026-09_en_excerpt.csv.gz",
             (2026, 10): "real_ua_bi_trade_2026-10_en_honey_rows.csv.gz"}
 
 
-def ua_package(files: dict[tuple[int, int], bytes]) -> dict:
-    """The real package_show answer, reduced to the months in `files`; the MD5 and size data.gov.ua lists
-    are those of the bytes served (the fixtures are excerpts of the real 10 MB files)."""
-    doc = json.loads(G("real_datagovua_package_show_scsu-bi-trade-src-en_2026-11-05.json.gz"))
+def ua_package(files: dict[tuple[int, int], bytes], day: str = "2026-11-05") -> dict:
+    """The real package_show answer of `day`, reduced to the months in `files`; the MD5 and size data.gov.ua
+    lists are those of the bytes served (the fixtures are excerpts of the real 10 MB files)."""
+    doc = json.loads(G(f"real_datagovua_package_show_scsu-bi-trade-src-en_{day}.json.gz"))
     keep = []
     for r in doc["result"]["resources"]:
-        m = to.UA_RESOURCE_RE.fullmatch(r["name"])
-        if m and (int(m.group(1)), int(m.group(2))) in files:
-            body = files[(int(m.group(1)), int(m.group(2)))]
-            keep.append({**r, "file_hash_sum": hashlib.md5(body).hexdigest(), "size": len(body)})
+        month = to.ua_file_month(r["url"])
+        if month in files:
+            keep.append({**r, "file_hash_sum": hashlib.md5(files[month]).hexdigest(), "size": len(files[month])})
     doc["result"]["resources"] = keep
     return doc
 
@@ -91,10 +93,13 @@ def run_ua(db, monkeypatch):
 
     monkeypatch.setattr(base.time, "sleep", lambda *_: None)
 
-    def _run(files=None, package=None, force=False, served=None) -> dict:
+    def _run(files=None, package=None, force=False, served=None, versions=None, unpacked=None) -> dict:
+        """`versions`: {version number: month} of the resource replaced every month. `unpacked`: months sent
+        with Content-Encoding: gzip, as data.gov.ua does since December ({month: Content-Length to state})."""
         files = files or {m: raw_gz(n) for m, n in UA_FILES.items()}
         pkg = package or ua_package(files)
         urls = {r["url"]: r for r in pkg["result"]["resources"]}
+        old = {f"{UA_ROLLING_URL}/versions/{n}/download": m for n, m in (versions or {}).items()}
         sent: list[httpx.Request] = []
         _run.sent = sent
 
@@ -103,13 +108,22 @@ def run_ua(db, monkeypatch):
             url = str(request.url)
             if url.startswith(to.UA_PACKAGE_URL):
                 return httpx.Response(200, content=json.dumps(pkg).encode(), headers={"content-type": "application/json"})
-            r = urls.get(url)
-            if r is None:
+            if url.startswith(to.UA_RESOURCE_URL):
+                revs = [{"version": n, "url": u, "size": len(files[m]), "file_hash_sum": hashlib.md5(files[m]).hexdigest(),
+                         "resource_created": f"2026-12-17 13:{n % 60:02d}:44"}
+                        for (n, m), u in zip((versions or {}).items(), old, strict=True)]
+                return httpx.Response(200, json={"success": True, "result": {"resource_revisions": revs}})
+            if url not in urls and url not in old:
                 return httpx.Response(404, content=b"not found")
-            m = to.UA_RESOURCE_RE.fullmatch(r["name"])
-            month = (int(m.group(1)), int(m.group(2)))
+            month = old.get(url) or to.ua_file_month(url)
+            headers = {"content-type": "application/gzip",
+                       "content-disposition": f"attachment; filename=bi_trade_{month[0]}-{month[1]:02d}_en.csv.gz.gzip"}
+            if request.method == "HEAD":
+                return httpx.Response(200, headers=headers)
             body = (served or {}).get(month, files[month])
-            return httpx.Response(200, content=body, headers={"content-type": "application/gzip"})
+            if month in (unpacked or {}):
+                headers |= {"content-encoding": "gzip", "content-length": str((unpacked or {})[month])}
+            return httpx.Response(200, content=body, headers=headers)
 
         with respx.mock(assert_all_called=False) as mock:
             mock.route(host="data.gov.ua").mock(side_effect=reply)
@@ -215,6 +229,29 @@ def test_parse_real_package():
         to.parse_ua_package(json.dumps({"success": True, "result": {"resources": [{"name": "BI_trade_2026_EN"}]}}).encode())
 
 
+def test_parse_real_package_with_the_file_replaced_every_month():
+    """17 Dec 2026: November came as "BI_Trade_EN", its month only in the file name; it was skipped in silence."""
+    res, notes = to.parse_ua_package(G("real_datagovua_package_show_scsu-bi-trade-src-en_2026-12-23.json.gz"))
+    newest = res[max(res)]
+    assert newest.month == (2026, 11) and newest.rolling and newest.name == "bi_trade_2026-11_en.csv.gz"
+    assert newest.md5 == "11fec3671159b29eec0ae0d06b932ad3" and newest.modified == date(2026, 12, 17)
+    assert (2026, 10) not in res and not res[(2026, 9)].rolling and len(res) == 118     # October: version history only
+    versions = to.parse_ua_versions(G("real_datagovua_resource_show_bi_trade_en_2026-12-23.json.gz"))
+    assert [v.number for v in versions[:2]] == [121, 120] and len(versions) == 121
+    assert versions[0].url == f"{UA_ROLLING_URL}/versions/121/download" and versions[0].size == 11_021_883
+    assert versions[0].uploaded == "2026-12-17 13:00:57" and versions[-1].uploaded == ""   # when 120 was closed
+    with pytest.raises(CollectorError):
+        to.parse_ua_versions(b'{"success": false}')
+
+
+@pytest.mark.parametrize("text,month", [
+    ("attachment; filename=bi_trade_2026-10_en.csv.gz.gzip", (2026, 10)), ("bi_trade_2026-09_en-csv.gz", (2026, 9)),
+    ("bi_trade_en.csv.gzip", None), ("bi_trade_2026-13_en.csv.gz", None), ("bi_trade_2026-10_ua.csv.gz", None), (None, None),
+])
+def test_ua_file_month(text, month):
+    assert to.ua_file_month(text) == month
+
+
 def test_parse_real_month_file():
     p = to.parse_ua_month(raw_gz(UA_FILES[(2026, 9)]), (2026, 9))
     assert p.problems == [] and p.total_rows == 373 and p.honey_rows == 73 and p.import_rows == 2
@@ -239,8 +276,12 @@ def test_mixed_row_without_full_taxed_imports_has_no_weight():
 
 
 def test_month_file_fails_loudly():
-    with pytest.raises(CollectorError, match="not a gzip"):
+    with pytest.raises(CollectorError, match="schema drift"):
         to.parse_ua_month(b"<html>maintenance</html>", (2026, 9))
+    plain = gzip.decompress(raw_gz(UA_NOVEMBER))              # unpacked in transit: read the same way
+    assert to.parse_ua_month(plain, (2026, 11)).rows == to.parse_ua_month(raw_gz(UA_NOVEMBER), (2026, 11)).rows
+    with pytest.raises(CollectorError, match="last row is incomplete"):
+        to.parse_ua_month(plain[:-60], (2026, 11))
     no_kg = rewrite_ua(UA_FILES[(2026, 8)], lambda h, rows: rows)
     text = gzip.decompress(no_kg).decode().replace("Netto kg", "Net kg", 1)
     with pytest.raises(CollectorError, match="schema drift"):
@@ -300,6 +341,53 @@ def test_ua_end_to_end(run_ua, session_factory):
 
     # Nothing changed: one request.
     assert run_ua()["new"] == 0 and len(run_ua.sent) == 1
+
+
+def test_ua_file_replaced_every_month_and_its_history(run_ua, session_factory):
+    """The new month is read from the one file that is replaced; a month missed while this computer was
+    off is read from that file's version history; nothing already read is downloaded again."""
+    files = {(2026, 9): raw_gz(UA_FILES[(2026, 9)]), (2026, 10): raw_gz(UA_FILES[(2026, 10)]),
+             (2026, 11): raw_gz(UA_NOVEMBER)}
+    pkg = ua_package(files, day="2026-12-23")
+    assert [r["name"] for r in pkg["result"]["resources"]] == ["BI_trade_2026-09_EN", "BI_Trade_EN"]
+    versions = {120: (2026, 9), 121: (2026, 10)}
+    res = run_ua(files=files, package=pkg, versions=versions, unpacked={(2026, 11): len(files[(2026, 11)])})
+    assert res["status"] == "success", res
+    with session_factory() as s:
+        nov = _one(s, UA, partner_iso3="WLD", period_label="2026-11")
+        assert (nov.value, nov.net_weight_kg, nov.published_at) == (13_694_370.0, 4_228_069.05, date(2026, 12, 17))
+        october = _one(s, UA, partner_iso3="WLD", period_label="2026-10")
+        assert october.net_weight_kg == 5_032_397.61 and october.source_url.endswith("/versions/121/download")
+        assert _one(s, UA, partner_iso3="WLD", period_label="2026-09").value == 24_471_650.0
+    # The months before 2026-08 are in no version: every version is identified once, then never asked again.
+    res = run_ua(files=files, package=pkg, versions=versions)
+    assert res["status"] == "no_change" and [r.method for r in run_ua.sent] == ["GET", "GET"]
+
+    # A month later December replaces November, which moves to the history: only December is new.
+    files[(2026, 12)] = rewrite_ua(UA_NOVEMBER, lambda h, rows: [r[:1] + ["12"] + r[2:] for r in rows])
+    rolling = pkg["result"]["resources"][-1]
+    rolling |= {"url": rolling["url"].replace("2026-11", "2026-12"), "last_modified": "2027-01-15T09:00:00",
+                "file_hash_sum": hashlib.md5(files[(2026, 12)]).hexdigest(), "size": len(files[(2026, 12)])}
+    res = run_ua(files=files, package=pkg, versions=versions | {122: (2026, 11)})
+    assert res["status"] == "success", res
+    downloads = [str(r.url) for r in run_ua.sent if r.method == "GET" and "/download" in str(r.url)]
+    assert len(downloads) == 1 and "2026-12" in downloads[0]
+
+
+def test_ua_unpacked_download_cut_short_is_refused(run_ua, session_factory):
+    files = {(2026, 11): raw_gz(UA_NOVEMBER)}
+    pkg = ua_package(files, day="2026-12-23")
+    res = run_ua(files=files, package=pkg, unpacked={(2026, 11): len(files[(2026, 11)]) - 40})
+    assert res["status"] == "partial" and res["new"] == 0 and any("bytes downloaded" in w for w in res["warnings"])
+
+
+def test_ua_months_of_the_starter_data_are_not_downloaded_again(run_ua, session_factory):
+    """A new computer has the rows (starter data) but no notes of the files they were read from."""
+    assert run_ua()["status"] == "success"
+    with session_factory() as s:
+        s.delete(s.get(AppSetting, f"collector_state:{UA}"))
+        s.commit()
+    assert run_ua()["status"] == "no_change" and len(run_ua.sent) == 1
 
 
 def test_ua_revision_withdrawal_and_bad_download(run_ua, session_factory):
@@ -460,7 +548,7 @@ def test_mx_short_answer_is_asked_again(run_mx, session_factory):
 
 
 def test_api_prefers_inegi_over_comtrade_for_a_complete_year(run_mx, db, api):
-    """MEX's own official statistics come first for a complete year (Ctx.is_national: country MEX,
+    """MEX's own official statistics come first for a complete year (Ctx.own_statistics: country MEX,
     official); UN Comtrade's annual figure, which leaves out INEGI's confidential cells, stays listed."""
     assert run_mx()["status"] == "success"
     comtrade = Source(key="un_comtrade_t", name="Comtrade", publisher="UN", homepage="https://example.org",

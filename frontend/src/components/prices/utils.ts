@@ -1,5 +1,6 @@
 // Helpers for the price pages: units, periods, labels, palette.
 import { fmtNumber, fmtPeriod } from '@/lib/format'
+import { honeyKey, type RawName } from '@/lib/meta'
 import type { Lang } from '@/lib/types'
 import type { Ccy, Freq, MassUnit, PriceTypeKey, RangePreset, SeriesIdentity } from './types'
 
@@ -81,7 +82,7 @@ export function colorKey(c: string | null | undefined): string | null {
 
 export interface LabelFns {
   country: (iso3: string | null | undefined) => string
-  variety: (k: string | null | undefined) => string
+  variety: (k: string | null | undefined, raw?: RawName) => string
   t: (key: string, vars?: Record<string, string | number>) => string
 }
 
@@ -96,7 +97,7 @@ export function varyingDims(items: SeriesIdentity[]) {
   const differs = (f: (s: SeriesIdentity) => unknown) => new Set(items.map((s) => String(f(s)))).size > 1
   return {
     origin: true,
-    variety: differs((s) => s.variety),
+    variety: differs((s) => honeyKey(s.variety, s.variety_raw)),
     color: differs((s) => s.color_grade),
     source: differs((s) => s.source?.key),
     market: differs((s) => s.market_iso3),
@@ -108,7 +109,7 @@ export function varyingDims(items: SeriesIdentity[]) {
 /** Short series name built only from the fields that distinguish it from its neighbours. */
 export function seriesLabel(s: SeriesIdentity, dims: ReturnType<typeof varyingDims>, fns: LabelFns): string {
   const parts: string[] = [s.origin_iso3 ? fns.country(s.origin_iso3) : s.origin_label || fns.t('prices.originUnknown')]
-  if (dims.variety) parts.push(fns.variety(s.variety))
+  if (dims.variety) parts.push(fns.variety(s.variety, s.variety_raw))
   if (dims.color && s.color_grade) parts.push(colorLabel(s.color_grade, fns.t))
   if (dims.organic && s.organic) parts.push(fns.t('prices.organic'))
   if (dims.market) parts.push(`${fns.t('prices.marketShort')} ${fns.country(s.market_iso3)}`)

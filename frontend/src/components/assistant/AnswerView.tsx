@@ -103,10 +103,9 @@ function SourcesList({ facts }: { facts: AssistantFact[] }) {
   )
 }
 
-export function HowToEnableBox({ how, title }: { how: HowToEnable; title?: string }) {
+export function HowToEnableBox({ how }: { how: HowToEnable }) {
   return (
     <div className="rounded-sm border border-line bg-paper px-3 py-2.5 text-[0.85rem] text-charcoal-soft">
-      {title && <div className="mb-1 font-medium text-charcoal">{title}</div>}
       <p>{how.text}</p>
       <pre className="mt-2 overflow-x-auto rounded-sm border border-line-soft bg-white px-2.5 py-1.5 font-mono text-[0.78rem] text-charcoal">
         {how.lines.join('\n')}
@@ -183,7 +182,7 @@ export function AnswerView({ answer: a }: { answer: Answer }) {
       {a.how_to_enable && a.facts.length > 0 && (
         <p className="flex items-start gap-1.5 text-[0.8rem] text-muted">
           <Sparkles size={13} className="mt-0.5 shrink-0" />
-          <span className="min-w-0 break-words">{t('assistant.answer.howToEnable')}. {a.how_to_enable.text}</span>
+          <span className="min-w-0 break-words">{t('assistant.answer.howToEnable')}</span>
         </p>
       )}
       {a.facts.length > 0 && <SourcesList facts={a.facts} />}

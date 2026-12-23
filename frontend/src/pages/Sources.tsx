@@ -15,8 +15,9 @@ import { Notice } from '@/components/sources/widgets'
 import { ErrorBlock, Loading, PageHeader } from '@/components/ui'
 import { useI18n } from '@/i18n'
 import { api } from '@/lib/api'
+import { useCollectStatus } from '@/lib/collect'
 import { isMirror } from '@/lib/mirror'
-import type { CollectState, SourceInfo } from '@/lib/types'
+import type { SourceInfo } from '@/lib/types'
 
 type NoticeT = { tone: 'ok' | 'warn'; text: string } | null
 
@@ -28,11 +29,7 @@ export default function Sources() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [highlighted, setHighlighted] = useState<string | null>(null)
 
-  const collect = useQuery({
-    queryKey: ['collect-status'],
-    queryFn: () => api.get<CollectState>('/collect/status'),
-    refetchInterval: (query) => (query.state.data?.running ? 3000 : 30000),
-  })
+  const collect = useCollectStatus()
   const running = collect.data?.running ?? false
   const sources = useQuery({
     queryKey: ['sources'],
@@ -49,18 +46,6 @@ export default function Sources() {
     queryKey: ['quality-issues', 'collection_failed'],
     queryFn: () => api.get<QualityIssues>('/quality/issues', { status: 'open', type: 'collection_failed' }),
   })
-
-  // When a collection finishes, refresh everything on this page (new runs, freshness, quality).
-  const [wasRunning, setWasRunning] = useState(false)
-  useEffect(() => {
-    if (wasRunning && !running) {
-      qc.invalidateQueries({ queryKey: ['sources'] })
-      qc.invalidateQueries({ queryKey: ['quality-summary'] })
-      qc.invalidateQueries({ queryKey: ['quality-issues'] })
-      qc.invalidateQueries({ queryKey: ['source-runs'] })
-    }
-    setWasRunning(running)
-  }, [running, wasRunning, qc])
 
   const startCollect = useMutation({
     mutationFn: (keys: string[] | null) => api.post<{ started: boolean }>('/collect', keys ? { keys } : {}),
@@ -119,8 +104,7 @@ export default function Sources() {
     expanded,
     toggleExpanded,
     highlighted,
-    runningKeys: collect.data?.keys ?? null,
-    collectRunning: running,
+    collect: collect.data,
     pendingKey: startCollect.isPending ? (startCollect.variables?.[0] ?? null) : null,
     onUpdate: (s) => startCollect.mutate([s.key]),
     onToggle: (s, enabled) => toggle.mutate({ s, enabled }),

@@ -12,11 +12,17 @@ export interface Quota {
   fill_pct: number | null
   period_start: string | null
   period_end: string | null
+  /** The period is over and the source has not been read since: its state and balance are history. */
+  ended: boolean
   last_allocation_date: string | null
   critical: string | null
   shared_by_group: boolean | null
+  /** The quota that follows the current one, once published (the EU opens a new one every period). */
+  next_period?: QuotaPeriod | null
   note: string | null
 }
+
+export interface QuotaPeriod { valid_from: string; valid_to: string | null; volume_kg: number | null; duty_text: string | null }
 
 export interface DutyRow {
   id: number

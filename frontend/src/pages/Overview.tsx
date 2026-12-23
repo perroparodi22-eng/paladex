@@ -17,7 +17,7 @@ import type { OverviewData } from '@/components/overview/types'
 import { useI18n } from '@/i18n'
 import { api } from '@/lib/api'
 import { isMirror } from '@/lib/mirror'
-import type { CollectState } from '@/lib/types'
+import { useCollectStatus } from '@/lib/collect'
 import { useView } from '@/lib/view'
 import { SimpleOverview } from '@/components/simple/SimpleOverview'
 
@@ -87,7 +87,7 @@ export default function Overview() {
     refetchInterval: 5 * 60_000,
   })
   // Shares the cache entry the top bar polls, so a running collection shows here too.
-  const collect = useQuery({ queryKey: ['collect-status'], queryFn: () => api.get<CollectState>('/collect/status') })
+  const collect = useCollectStatus()
 
   return (
     <div>

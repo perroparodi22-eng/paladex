@@ -61,7 +61,6 @@ once.
 """
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import math
@@ -79,14 +78,13 @@ from dateutil.parser import isoparse
 from sqlalchemy import select
 
 from ..enums import DataStatus, PriceType, Reliability, SourceKind, TradeFlow, Variety
-from ..models import AppSetting, PriceObservation, TradeFlowObservation, utcnow
+from ..models import PriceObservation, TradeFlowObservation, utcnow
 from ..reference.countries import AGGREGATES, country_name, lookup_iso3
 from .base import (
     CollectContext,
     Collector,
     CollectorError,
     MissingKey,
-    Offline,
     month_bounds,
 )
 
@@ -183,41 +181,6 @@ def month_windows(start: Month, end: Month, size: int) -> list[tuple[Month, Mont
         out.append((_from_idx(lo), _from_idx(hi)))
         hi = lo - 1
     return out
-
-
-def _state_key(source_key: str) -> str:
-    return f"collector_state:{source_key}"
-
-
-def _load_state(ctx: CollectContext) -> dict:
-    """Per-collector bookkeeping in `app_settings` (commits and rolls back with the data)."""
-    row = ctx.session.get(AppSetting, _state_key(ctx.source.key))
-    return copy.deepcopy(row.value) if row is not None and isinstance(row.value, dict) else {}
-
-
-def _save_state(ctx: CollectContext, state: dict) -> None:
-    row = ctx.session.get(AppSetting, _state_key(ctx.source.key))
-    if row is None:
-        ctx.session.add(AppSetting(key=_state_key(ctx.source.key), value=copy.deepcopy(state)))
-    else:
-        row.value = copy.deepcopy(state)        # a new object, so SQLAlchemy sees the JSON change
-    ctx.session.flush()
-
-
-def _warn_once(ctx: CollectContext, state: dict, token: str, message: str) -> None:
-    """`ctx.warn` the first time `token` is met (remembered in the collector state), then only log.
-    A condition that cannot change by itself (an unmapped partner) must not mark every run partial."""
-    warned = state.setdefault("warned", [])
-    if token in warned:
-        log.info("[%s] %s", ctx.source.key, message)
-        return
-    warned.append(token)
-    ctx.warn(message)
-
-
-def _has_rows(ctx: CollectContext) -> bool:
-    T = TradeFlowObservation
-    return ctx.session.scalar(select(T.id).where(T.source_id == ctx.source.id).limit(1)) is not None
 
 
 def _retire_absent(ctx: CollectContext, *, prefix: str, months: set[str], present: set[str],
@@ -800,16 +763,16 @@ class BrComexStatCollector(Collector):
     schedule = {"trigger": "cron", "hour": "3,9,15,21", "minute": 40}
 
     def collect(self, ctx: CollectContext) -> None:
-        state = _load_state(ctx)
+        state = ctx.load_state()
         release = self._probe_release(ctx)
-        have_rows = _has_rows(ctx)
+        have_rows = ctx.has_rows(TradeFlowObservation)
         if (have_rows and not ctx.force and state.get("backfill_done")
                 and state.get("release") == release.signature):
             log.info("[%s] Comex Stat release %s unchanged; nothing to pull", self.key, release.signature)
             return
         if release.released is None:
-            _warn_once(ctx, state, "no_release_date",
-                       "Comex Stat dates/updated gave no release date; rows are stored without publication date")
+            ctx.warn_once(state, "no_release_date",
+                          "Comex Stat dates/updated gave no release date; rows are stored without publication date")
         spec = self._discover(ctx, state)
         latest = release.latest
         if ctx.force or not have_rows or not state.get("backfill_done"):
@@ -822,14 +785,14 @@ class BrComexStatCollector(Collector):
             start = max(start, shift_month(latest, -(COMEX_BACKFILL_MONTHS - 1)), key=_midx)
         # One query (see comex_query_period): fewer requests against a strict rate limit.
         self._pull_window(ctx, state, spec, release, start, latest)
-        _save_state(ctx, state)                  # warn-once tokens and unknown partners
+        ctx.save_state(state)                   # warn-once tokens and unknown partners
         ctx.checkpoint()
         state.update({
             "release": release.signature, "latest_month": month_label(latest),
             "release_date": release.released.isoformat() if release.released else None,
             "backfill_done": True, "spec": asdict(spec), "pulled_at": utcnow().isoformat(timespec="seconds"),
         })
-        _save_state(ctx, state)
+        ctx.save_state(state)
 
     # ------------------------------------------------------------------ probes
     def _probe_release(self, ctx: CollectContext) -> ComexRelease:
@@ -843,8 +806,8 @@ class BrComexStatCollector(Collector):
             names[what] = parse_comex_names(doc.content, what)
         spec = resolve_comex_spec(names["filters"], names["details"], names["metrics"])
         if spec.state_detail is None:
-            _warn_once(ctx, state, "no_state_detail",
-                       "Comex Stat no longer offers the 'state' detail: country totals are stored without the state split")
+            ctx.warn_once(state, "no_state_detail",
+                          "Comex Stat no longer offers the 'state' detail: country totals are stored without the state split")
         return spec
 
     # ------------------------------------------------------------------ data
@@ -907,9 +870,9 @@ class BrComexStatCollector(Collector):
                 unsure_months.add(row.period)
                 label = row.country_name or row.country_code or "?"
                 state.setdefault("unknown_partners", {})[label] = row.country_code
-                _warn_once(ctx, state, f"partner:{label}",
-                           f"Comex Stat destination {label!r} (code {row.country_code}) has no ISO3 mapping; its rows "
-                           "are skipped until it is added to trade_official._EXTRA_NAMES_RAW")
+                ctx.warn_once(state, f"partner:{label}",
+                              f"Comex Stat destination {label!r} (code {row.country_code}) has no ISO3 mapping; its rows "
+                              "are skipped until it is added to trade_official._EXTRA_NAMES_RAW")
                 continue
             if (iso, row.period) in blocked:
                 continue
@@ -1244,7 +1207,9 @@ class UsCensusTradeCollector(Collector):
     language = "en"
     expected_update = "Mensile, circa 5 settimane dopo il mese (comunicato FT-900); revisione annuale a giugno"
     expected_update_en = "Monthly, about 5 weeks after the month (FT-900 release); annual revision in June"
-    expected_max_age_days = 50
+    # The API gives no date, so the age runs from the end of the newest month: a month is replaced by
+    # the next one 66 to 71 days after its end (the November figures arrive in early January).
+    expected_max_age_days = 75
     terms_note = ("Source: U.S. Census Bureau, International Trade API (public domain). SAME underlying "
                   "statistics as USDA FAS GATS: the two sources must never be added together. Value = customs "
                   "value of imports for consumption (excludes freight, insurance and duty), as in GATS; general "
@@ -1258,11 +1223,11 @@ class UsCensusTradeCollector(Collector):
 
     def collect(self, ctx: CollectContext) -> None:
         api_key = (self.key_value(ctx.settings) or "").strip() or None
-        state = _load_state(ctx)
+        state = ctx.load_state()
         get_vars = self._probe_variables(ctx, state)
         t = today()
         end = shift_month((t.year, t.month), -1)
-        full = (ctx.force or not _has_rows(ctx) or not state.get("backfill_done")
+        full = (ctx.force or not ctx.has_rows(TradeFlowObservation) or not state.get("backfill_done")
                 or self._annual_refresh_due(state, t))
         floor = shift_month(end, -(CENSUS_BACKFILL_MONTHS - 1))
         if full:
@@ -1271,12 +1236,12 @@ class UsCensusTradeCollector(Collector):
             latest = parse_month_label(state.get("latest")) or end
             start = max(shift_month(min(latest, end, key=_midx), -(CENSUS_REPULL_MONTHS - 1)), floor, key=_midx)
         newest = parse_month_label(state.get("latest"))
-        reparse = ctx.force or not _has_rows(ctx) or state.get("parser_version") != CENSUS_PARSER_VERSION
+        reparse = ctx.force or not ctx.has_rows(TradeFlowObservation) or state.get("parser_version") != CENSUS_PARSER_VERSION
         for ws, we in month_windows(start, end, CENSUS_MAX_MONTHS_PER_QUERY):
             got = self._pull_window(ctx, state, get_vars, api_key, ws, we, reparse=reparse)
             if got and (newest is None or _midx(got) > _midx(newest)):
                 newest = got
-            _save_state(ctx, state)
+            ctx.save_state(state)
             ctx.checkpoint()
         if newest:
             state["latest"] = month_label(newest)
@@ -1286,7 +1251,7 @@ class UsCensusTradeCollector(Collector):
                 state["annual_refresh_year"] = t.year
         state["pulled_at"] = utcnow().isoformat(timespec="seconds")
         state["parser_version"] = CENSUS_PARSER_VERSION
-        _save_state(ctx, state)
+        ctx.save_state(state)
 
     @staticmethod
     def _annual_refresh_due(state: dict, t: date) -> bool:
@@ -1300,9 +1265,9 @@ class UsCensusTradeCollector(Collector):
             raise CollectorError("Census variables.json answered an HTML page instead of JSON (maintenance?)")
         get_vars, optional_missing = census_get_list(parse_census_variables(doc.content))
         if optional_missing:
-            _warn_once(ctx, state, "optional_vars:" + ",".join(optional_missing),
-                       f"Census variables.json no longer lists {optional_missing}: requested without them "
-                       "(the related details stay empty)")
+            ctx.warn_once(state, "optional_vars:" + ",".join(optional_missing),
+                          f"Census variables.json no longer lists {optional_missing}: requested without them "
+                          "(the related details stay empty)")
         return get_vars
 
     # ------------------------------------------------------------------ queries
@@ -1397,7 +1362,7 @@ class UsCensusTradeCollector(Collector):
         else:
             msg = (f"Census country {rec.cty_code} {rec.cty_name!r} has no ISO3 mapping; its rows are skipped until it "
                    "is added to trade_official.CENSUS_COUNTRIES or _EXTRA_NAMES_RAW")
-        _warn_once(ctx, state, f"partner:{rec.cty_code}:{rec.cty_name}", msg)
+        ctx.warn_once(state, f"partner:{rec.cty_code}:{rec.cty_name}", msg)
 
     def _hs10_lines(self, ctx: CollectContext, state: dict, get_vars: list[str], api_key: str | None,
                     ws: Month, we: Month, have_totals: bool) -> tuple[dict[tuple[str, str], list[CensusRecord]], str]:
@@ -1437,8 +1402,8 @@ class UsCensusTradeCollector(Collector):
                 recs += lines_for(code)
         if not recs:
             detail = f" ({'; '.join(errors)[:300]})" if errors else ""
-            _warn_once(ctx, state, "hs10_unavailable",
-                       f"Census HS-10 honey lines unavailable{detail}; HS 0409 totals are stored without the line split")
+            ctx.warn_once(state, "hs10_unavailable",
+                          f"Census HS-10 honey lines unavailable{detail}; HS 0409 totals are stored without the line split")
             return {}, "unavailable"
         if errors:
             log.warning("[%s] some HS-10 queries failed: %s", self.key, "; ".join(errors)[:500])

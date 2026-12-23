@@ -15,6 +15,7 @@ from .api import build_router, memo
 from .collectors import base as _collector_base  # noqa: F401 - installs the httpx log filter that redacts API keys in URLs
 from .config import get_settings
 from .db import init_db
+from .pages_first import PagesFirst
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -111,8 +112,8 @@ class LocalOnlyGuard:
 async def lifespan(app: FastAPI):
     init_db()
     memo.enable_warming()
-    memo.warm_in_background()     # trade totals, overview analyses: ready before the first visit
-    scheduler.start()
+    scheduler.start()             # its first look waits for the warm-up
+    memo.warm_in_background()     # overview analyses, trade totals: ready before the first visit
     yield
     scheduler.shutdown()
 
@@ -120,7 +121,8 @@ async def lifespan(app: FastAPI):
 def create_app(start_scheduler: bool = True) -> FastAPI:
     app = FastAPI(title="Parodi Group — Honey Intelligence", version="0.1.0",
                   lifespan=lifespan if start_scheduler else None)
-    app.add_middleware(LocalOnlyGuard, extra_hosts=(get_settings().host,))
+    app.add_middleware(PagesFirst)
+    app.add_middleware(LocalOnlyGuard, extra_hosts=(get_settings().host,))      # added last: runs first
     app.include_router(build_router())
 
     @app.exception_handler(OverflowError)
